@@ -1,8 +1,16 @@
 const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-const API_BASE = rawApiUrl
-  ? rawApiUrl.startsWith('http://') || rawApiUrl.startsWith('https://')
-    ? rawApiUrl
-    : `https://${rawApiUrl}`
+const normalizedApiUrl =
+  rawApiUrl &&
+  !rawApiUrl.includes('.') &&
+  !rawApiUrl.startsWith('http://') &&
+  !rawApiUrl.startsWith('https://') &&
+  !rawApiUrl.startsWith('localhost')
+    ? `https://${rawApiUrl}.onrender.com`
+    : rawApiUrl;
+const API_BASE = normalizedApiUrl
+  ? normalizedApiUrl.startsWith('http://') || normalizedApiUrl.startsWith('https://')
+    ? normalizedApiUrl
+    : `https://${normalizedApiUrl}`
   : '';
 
 export function getToken(): string | null {
