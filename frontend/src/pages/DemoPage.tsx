@@ -51,8 +51,8 @@ interface CompareResult {
 export default function DemoPage() {
   const { showToast } = useToast();
   const [steps, setSteps] = useState<DemoStepDef[]>([]);
-  const [hindsightConfigured, setHindsightConfigured] = useState(false);
-  const [groqConfigured, setGroqConfigured] = useState(false);
+  const [hindsightConfigured, setHindsightConfigured] = useState<boolean | null>(null);
+  const [groqConfigured, setGroqConfigured] = useState<boolean | null>(null);
   const [results, setResults] = useState<Record<number, StepResult>>({});
   const [runningStep, setRunningStep] = useState<number | null>(null);
   const [resetting, setResetting] = useState(false);
@@ -160,7 +160,9 @@ export default function DemoPage() {
       </div>
 
       {/* Credential Warning if unconfigured */}
-      {(!hindsightConfigured || !groqConfigured) && (
+      {hindsightConfigured !== null &&
+        groqConfigured !== null &&
+        (!hindsightConfigured || !groqConfigured) && (
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-3 text-sm">
           <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
           <div>

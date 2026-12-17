@@ -182,7 +182,7 @@ class LLMService:
                 "model": model,
                 "messages": messages,
                 "temperature": self._runtime_temperature,
-                "max_tokens": 700,
+                "max_tokens": 1800,
             }
             if use_memory:
                 create_kwargs["tools"] = SUPPORT_TOOLS
@@ -233,7 +233,7 @@ class LLMService:
                     model=model,
                     messages=messages,
                     temperature=self._runtime_temperature,
-                    max_tokens=700,
+                    max_tokens=1800,
                 )
                 reply_text = followup.choices[0].message.content or ""
             else:
