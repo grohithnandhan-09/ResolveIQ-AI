@@ -211,6 +211,13 @@ class HindsightService:
             )
             items: List[Dict[str, Any]] = []
             for r in getattr(resp, "results", []) or []:
+                raw_scores = getattr(r, "scores", None)
+                if hasattr(raw_scores, "model_dump"):
+                    scores_dict = raw_scores.model_dump(mode="json")
+                elif isinstance(raw_scores, dict):
+                    scores_dict = raw_scores
+                else:
+                    scores_dict = None
                 items.append(
                     {
                         "id": str(getattr(r, "id", "") or ""),
@@ -219,9 +226,9 @@ class HindsightService:
                         "context": getattr(r, "context", None),
                         "mentioned_at": str(r.mentioned_at) if getattr(r, "mentioned_at", None) else None,
                         "occurred_start": str(r.occurred_start) if getattr(r, "occurred_start", None) else None,
-                        "scores": getattr(r, "scores", None),
-                        "tags": getattr(r, "tags", None),
-                        "metadata": getattr(r, "metadata", None),
+                        "scores": scores_dict,
+                        "tags": list(getattr(r, "tags", None) or []) if getattr(r, "tags", None) is not None else None,
+                        "metadata": dict(getattr(r, "metadata", None) or {}) if getattr(r, "metadata", None) is not None else None,
                     }
                 )
             return HindsightOperationResult(
@@ -303,14 +310,14 @@ class HindsightService:
             items: List[Dict[str, Any]] = []
             for item in getattr(resp, "items", []) or []:
                 if hasattr(item, "model_dump"):
-                    dumped = item.model_dump()
+                    dumped = item.model_dump(mode="json")
                 else:
                     dumped = {
-                        "id": getattr(item, "id", ""),
-                        "text": getattr(item, "text", ""),
+                        "id": str(getattr(item, "id", "") or ""),
+                        "text": str(getattr(item, "text", "") or ""),
                         "type": getattr(item, "type", getattr(item, "fact_type", None)),
                         "context": getattr(item, "context", None),
-                        "mentioned_at": getattr(item, "mentioned_at", None),
+                        "mentioned_at": str(getattr(item, "mentioned_at", "")) if getattr(item, "mentioned_at", None) else None,
                         "state": getattr(item, "state", "valid"),
                         "metadata": getattr(item, "metadata", None),
                     }

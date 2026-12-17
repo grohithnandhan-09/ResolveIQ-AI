@@ -144,7 +144,15 @@ def test_hindsight_memory_separation_preference_and_feedback_flow(client: TestCl
         return HindsightOperationResult(status="connected", success=True, data={"success": True})
 
     async def fake_recall(customer_id: str, query: str, **kwargs):
-        items = fake_banks.get(customer_id, [])
+        items = [
+            {
+                "id": m["id"],
+                "type": m["type"],
+                "text": m["text"],
+                "scores": {"semantic": 0.91, "bm25": 0.74},
+            }
+            for m in fake_banks.get(customer_id, [])
+        ]
         return HindsightOperationResult(status="connected", success=True, raw_items=items)
 
     async def fake_reflect(customer_id: str, query: str, **kwargs):
