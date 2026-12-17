@@ -178,14 +178,17 @@ class LLMService:
         start = time.perf_counter()
         executed_tools: List[Dict[str, Any]] = []
         try:
-            completion = await client.chat.completions.create(
-                model=model,
-                messages=messages,
-                tools=SUPPORT_TOOLS if use_memory else None,
-                tool_choice="auto" if use_memory else None,
-                temperature=self._runtime_temperature,
-                max_tokens=700,
-            )
+            create_kwargs: Dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "temperature": self._runtime_temperature,
+                "max_tokens": 700,
+            }
+            if use_memory:
+                create_kwargs["tools"] = SUPPORT_TOOLS
+                create_kwargs["tool_choice"] = "auto"
+
+            completion = await client.chat.completions.create(**create_kwargs)
 
             choice = completion.choices[0]
             if choice.message.tool_calls:
