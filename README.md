@@ -12,7 +12,7 @@ Customers frequently contact support teams about recurring issues and are forced
 
 ## Solution
 
-**ResolveIQ AI** provisions an isolated **Hindsight Memory Bank** per customer (`resolveiq-cust-<customer_id>`), executing Hindsight's `retain`, `recall`, and `reflect` lifecycle alongside **Groq** (`llama-3.3-70b-versatile`) so the support agent:
+**ResolveIQ AI** provisions an isolated **Hindsight Memory Bank** per customer (`resolveiq-cust-<customer_id>`), executing Hindsight's `retain`, `recall`, and `reflect` lifecycle alongside **Groq** (`openai/gpt-oss-120b`) so the support agent:
 - Remembers prior complaints and unresolved tickets without asking the customer to repeat details.
 - Captures and honors communication preferences (such as Email vs. Phone).
 - Tracks whether previous solutions worked or failed, avoiding repetitive unhelpful suggestions.
@@ -39,7 +39,7 @@ Customers frequently contact support teams about recurring issues and are forced
 - **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Recharts, Lucide React, React Router
 - **Backend**: Python 3.12, FastAPI, SQLAlchemy, Pydantic v2, SlowAPI, PyJWT/python-jose, bcrypt
 - **Persistent AI Memory**: Hindsight by Vectorize (`hindsight-client`)
-- **LLM Inference**: Groq API (`groq`, `llama-3.3-70b-versatile`)
+- **LLM Inference**: Groq API (`groq`, `openai/gpt-oss-120b`)
 - **Database**: SQLite (default hackathon setup) or PostgreSQL via `DATABASE_URL`
 
 ---

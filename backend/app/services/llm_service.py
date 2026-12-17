@@ -108,7 +108,7 @@ class LLMService:
             if self._runtime_model is not None
             else os.environ.get("GROQ_MODEL", settings.GROQ_MODEL)
         )
-        return (api_key or "").strip(), (model or "llama-3.3-70b-versatile").strip()
+        return (api_key or "").strip(), (model or "openai/gpt-oss-120b").strip()
 
     def is_configured(self) -> bool:
         api_key, _ = self.get_credentials()

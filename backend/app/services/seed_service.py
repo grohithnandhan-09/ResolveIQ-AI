@@ -292,7 +292,7 @@ def seed_database(db: Session) -> None:
 
     # 6. Default System Settings
     defaults = {
-        "groq_model": "llama-3.3-70b-versatile",
+        "groq_model": "openai/gpt-oss-120b",
         "temperature": "0.4",
         "memory_budget": "mid",
         "auto_retain_enabled": "true",

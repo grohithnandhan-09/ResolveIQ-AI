@@ -16,7 +16,7 @@
    - `DATABASE_URL=<postgresql+psycopg://... or sqlite:///./resolveiq.db>`
    - `CORS_ORIGINS=https://your-vercel-domain.vercel.app`
    - `GROQ_API_KEY=<your-groq-key>`
-   - `GROQ_MODEL=llama-3.3-70b-versatile`
+   - `GROQ_MODEL=openai/gpt-oss-120b`
    - `HINDSIGHT_BASE_URL=https://api.hindsight.vectorize.io`
    - `HINDSIGHT_API_KEY=<your-hindsight-key>`
 

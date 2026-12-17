@@ -180,9 +180,8 @@ export default function AdminPage() {
               onChange={(e) => setConfig({ ...config, groq_model: e.target.value })}
               className="input-field"
             >
-              <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
-              <option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option>
-              <option value="mixtral-8x7b-32768">mixtral-8x7b-32768</option>
+              <option value="openai/gpt-oss-120b">openai/gpt-oss-120b (Recommended)</option>
+              <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Ultra-fast)</option>
             </select>
           </div>
           <div>

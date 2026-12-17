@@ -17,7 +17,7 @@ services:
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: GROQ_MODEL
-        value: llama-3.3-70b-versatile
+        value: openai/gpt-oss-120b
       - key: HINDSIGHT_BASE_URL
         value: https://api.hindsight.vectorize.io
       - key: HINDSIGHT_BANK_PREFIX

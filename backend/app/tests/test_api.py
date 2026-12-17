@@ -159,13 +159,13 @@ def test_hindsight_memory_separation_preference_and_feedback_flow(client: TestCl
         mems = kwargs.get("retrieved_memories", [])
         use_mem = kwargs.get("use_memory", True)
         if not use_mem:
-            return LLMResult(status="connected", success=True, content="Please share your order ID.", model="llama-3.3-70b-versatile", latency_ms=110)
+            return LLMResult(status="connected", success=True, content="Please share your order ID.", model="openai/gpt-oss-120b", latency_ms=110)
         joined = " ".join(m["text"] for m in mems)
         return LLMResult(
             status="connected",
             success=True,
             content=f"Welcome back! Context used: {joined[:160]}",
-            model="llama-3.3-70b-versatile",
+            model="openai/gpt-oss-120b",
             latency_ms=145,
         )
 
