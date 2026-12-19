@@ -1,5 +1,6 @@
 """Password hashing, JWT token management, and RBAC dependencies."""
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -13,7 +14,6 @@ from app.config import get_settings
 from app.database import get_db
 from app.models.entities import User
 
-settings = get_settings()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
 
@@ -36,16 +36,23 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     """Create a signed JWT access token."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (
-        expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    to_encode.update(
+        {
+            "iat": now,
+            "exp": expire,
+            "jti": uuid.uuid4().hex,
+        }
     )
-    to_encode.update({"exp": expire})
     return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
 def decode_token(token: str) -> Optional[dict]:
     """Decode and validate a JWT access token."""
+    settings = get_settings()
     try:
         return jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
     except JWTError:
@@ -70,11 +77,17 @@ def get_current_user(
             detail="Invalid or expired authentication token.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    user = db.query(User).filter(User.email == payload["sub"]).first()
-    if not user or not user.is_active:
+    user = db.query(User).filter(User.email == str(payload["sub"]).lower()).first()
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User account not found or deactivated.",
+            detail="User account not found.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been deactivated.",
         )
     return user
 
@@ -89,7 +102,7 @@ def get_optional_user(
     payload = decode_token(token)
     if not payload or "sub" not in payload:
         return None
-    user = db.query(User).filter(User.email == payload["sub"]).first()
+    user = db.query(User).filter(User.email == str(payload["sub"]).lower()).first()
     if not user or not user.is_active:
         return None
     return user
@@ -102,8 +115,25 @@ def require_roles(*roles: str):
         if current_user.role not in roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Requires one of roles: {', '.join(roles)}",
+                detail="You do not have permission to access this resource.",
             )
         return current_user
 
     return _checker
+
+
+def require_customer_scope(current_user: User, customer_id: str) -> str:
+    """Validate that customer users can only access their own customer_id."""
+    cid = (customer_id or "").strip().upper()
+    if current_user.role == "customer":
+        if not current_user.customer_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="No customer profile is linked to this account.",
+            )
+        if current_user.customer_id.upper() != cid:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied to another customer's records.",
+            )
+    return cid

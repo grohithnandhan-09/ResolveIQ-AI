@@ -116,13 +116,15 @@ Open `http://localhost:5173` in your browser.
 
 ---
 
-## Demo Credentials
+## Seeded Demo Roles
 
-| Role | Email | Password | Access |
-| :--- | :--- | :--- | :--- |
-| **Admin** | `admin@resolveiq.ai` | `Admin@123` | Full workspace, Admin Panel, Privacy Bank Clear |
-| **Support Agent** | `agent@resolveiq.ai` | `Agent@123` | Chat, Tickets, Customers, Memory Inspector, Insights |
-| **Customer (Alex)** | `alex@customer.demo` | `Customer@123` | Customer Portal (`CUST1001`) |
+Seed passwords are configured via environment variables (`SEED_ADMIN_PASSWORD`, `SEED_AGENT_PASSWORD`, `SEED_CUSTOMER_PASSWORD`) before initializing an empty database.
+
+| Role | Email | Access |
+| :--- | :--- | :--- |
+| **Admin** | `admin@resolveiq.ai` | Full workspace, Admin Panel, user provisioning, AI & Hindsight config |
+| **Support Agent** | `agent@resolveiq.ai` | Dashboard, Chat, Tickets, Customers, Memory Inspector, Insights, Live Demo |
+| **Customer (Alex)** | `alex@customer.demo` | Customer Support Chat, own Tickets, own Memory & Privacy (`CUST1001`) |
 
 ---
 

@@ -114,6 +114,20 @@ class LLMService:
         api_key, _ = self.get_credentials()
         return bool(api_key)
 
+    def _create_client(self, timeout: float = 30.0) -> AsyncGroq:
+        api_key, _ = self.get_credentials()
+        return AsyncGroq(api_key=api_key, timeout=timeout, max_retries=1)
+
+    @staticmethod
+    def _classify_error(exc: Exception) -> tuple[str, str]:
+        msg = str(exc)
+        low = msg.lower()
+        if "429" in low or "rate limit" in low or "ratelimit" in low:
+            return "rate_limited", "AI service is temporarily rate limited. Please wait a moment and try again."
+        if "timeout" in low or "timed out" in low:
+            return "timeout", "AI service timed out while generating a response. Please try again."
+        return "error", msg
+
     async def check_health(self) -> LLMResult:
         if not self.is_configured():
             return LLMResult(
@@ -121,8 +135,8 @@ class LLMService:
                 success=False,
                 error="GROQ_API_KEY is not configured.",
             )
-        api_key, model = self.get_credentials()
-        client = AsyncGroq(api_key=api_key)
+        _, model = self.get_credentials()
+        client = self._create_client(timeout=15.0)
         start = time.perf_counter()
         try:
             resp = await client.chat.completions.create(
@@ -140,8 +154,66 @@ class LLMService:
                 latency_ms=elapsed,
             )
         except Exception as exc:
-            logger.warning("Groq health check failed: %s", exc)
-            return LLMResult(status="error", success=False, model=model, error=str(exc))
+            status_code, friendly = self._classify_error(exc)
+            logger.warning("Groq health check failed (%s): %s", status_code, exc)
+            return LLMResult(status=status_code, success=False, model=model, error=friendly)
+
+    async def generate_public_support_reply(
+        self,
+        user_message: str,
+        conversation_history: List[Dict[str, str]],
+    ) -> LLMResult:
+        """Safe stateless customer support reply for unauthenticated website visitors."""
+        if not self.is_configured():
+            return LLMResult(
+                status="not_configured",
+                success=False,
+                error="GROQ_API_KEY is not configured.",
+            )
+        _, model = self.get_credentials()
+        client = self._create_client(timeout=25.0)
+
+        system_prompt = (
+            "You are ResolveIQ AI, a friendly, concise, professional customer support assistant.\n"
+            "You are currently chatting with a guest visitor who has NOT signed in yet.\n"
+            "STRICT RULES:\n"
+            "1. Help with general customer support questions clearly and empathetically.\n"
+            "2. You do NOT have access to any private customer profile, order database, ticket history, "
+            "or Hindsight persistent memory in guest mode.\n"
+            "3. NEVER fabricate order statuses, tracking numbers, refunds, delivery ETAs, emails sent, "
+            "or phone calls made. If the user asks about a personal order or wants persistent memory "
+            "across sessions, politely explain they can sign in or create a free customer account to "
+            "unlock persistent memory and ticket tracking.\n"
+            "4. Keep responses helpful, structured, and easy to read."
+        )
+
+        messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        for msg in conversation_history[-10:]:
+            role = "assistant" if msg.get("sender") in ("ai", "agent") else "user"
+            messages.append({"role": role, "content": msg.get("content", "")})
+        messages.append({"role": "user", "content": user_message})
+
+        start = time.perf_counter()
+        try:
+            completion = await client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=min(self._runtime_temperature, 0.5),
+                max_tokens=900,
+            )
+            elapsed = int((time.perf_counter() - start) * 1000)
+            reply_text = (completion.choices[0].message.content or "").strip()
+            return LLMResult(
+                status="connected",
+                success=True,
+                content=reply_text,
+                model=model,
+                latency_ms=elapsed,
+            )
+        except Exception as exc:
+            status_code, friendly = self._classify_error(exc)
+            logger.exception("Groq public chat failed (%s): %s", status_code, exc)
+            return LLMResult(status=status_code, success=False, model=model, error=friendly)
 
     async def generate_support_reply(
         self,
@@ -151,6 +223,7 @@ class LLMService:
         retrieved_memories: List[Dict[str, Any]],
         use_memory: bool = True,
         reflection_summary: Optional[str] = None,
+        failed_attempts: Optional[List[str]] = None,
     ) -> LLMResult:
         if not self.is_configured():
             return LLMResult(
@@ -159,14 +232,15 @@ class LLMService:
                 error="GROQ_API_KEY is not configured. Configure it in backend/.env or Admin Settings.",
             )
 
-        api_key, model = self.get_credentials()
-        client = AsyncGroq(api_key=api_key)
+        _, model = self.get_credentials()
+        client = self._create_client(timeout=30.0)
 
         system_prompt = self._build_system_prompt(
             customer_profile=customer_profile,
             retrieved_memories=retrieved_memories,
             use_memory=use_memory,
             reflection_summary=reflection_summary,
+            failed_attempts=failed_attempts,
         )
 
         messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -249,12 +323,13 @@ class LLMService:
                 tool_calls_used=executed_tools,
             )
         except Exception as exc:
-            logger.exception("Groq chat completion failed: %s", exc)
+            status_code, friendly = self._classify_error(exc)
+            logger.exception("Groq chat completion failed (%s): %s", status_code, exc)
             return LLMResult(
-                status="error",
+                status=status_code,
                 success=False,
                 model=model,
-                error=str(exc),
+                error=friendly,
             )
 
     def _build_system_prompt(
@@ -263,13 +338,15 @@ class LLMService:
         retrieved_memories: List[Dict[str, Any]],
         use_memory: bool,
         reflection_summary: Optional[str],
+        failed_attempts: Optional[List[str]] = None,
     ) -> str:
         if not use_memory:
             return (
                 "You are a standard stateless customer support chatbot without persistent memory. "
                 "You do NOT have any memory of past conversations, preferences, or prior order complaints. "
                 "Respond politely, briefly, and ask the customer for any details (like order ID, issue details, "
-                "or contact preferences) you need because you cannot see prior sessions."
+                "or contact preferences) you need because you cannot see prior sessions. "
+                "Never invent order statuses, refunds, or completed actions."
             )
 
         memory_lines = []
@@ -284,28 +361,45 @@ class LLMService:
             else "No prior Hindsight memories retrieved for this query yet."
         )
 
+        failed_block = ""
+        if failed_attempts:
+            bullets = "\n".join(f"- {item}" for item in failed_attempts[:6])
+            failed_block = (
+                "\nKNOWN FAILED TROUBLESHOOTING / UNRESOLVED ATTEMPTS (DO NOT REPEAT):\n"
+                f"{bullets}\n"
+            )
+
         orders_json = json.dumps(customer_profile.get("simulated_orders", []), indent=2)
         reflection_block = f"\nHindsight Reflection Summary:\n{reflection_summary}\n" if reflection_summary else ""
+        pref_channel = customer_profile.get("preferred_channel") or "Not specified yet"
 
         return (
             f"{self._runtime_persona}\n\n"
-            "CORE MEMORY RULES:\n"
+            "CORE MEMORY & HONESTY RULES:\n"
             "1. NEVER ask the customer to repeat information already present in Retrieved Hindsight Memories "
-            "(such as order IDs, prior complaints, technical environment, or communication preferences).\n"
+            "or Customer Profile (such as order IDs, prior complaints, technical environment, or communication preferences).\n"
             "2. Welcome returning customers naturally by referencing relevant remembered context.\n"
-            "3. Honor stored communication preferences (e.g., if they prefer email updates, confirm updates will go via email).\n"
-            "4. If a previous solution failed or was marked unhelpful, acknowledge that empathetically and offer a "
-            "different concrete next step (or human specialist escalation) instead of repeating the failed advice.\n"
-            "5. Simulated order data is demo-only internal context; clearly frame order updates as simulated store tracking "
-            "when quoting order details, never claim live external carrier API access.\n\n"
+            "3. Honor stored communication preferences (e.g., if they prefer email updates, note their preference "
+            "for email). NEVER claim that an email, SMS, refund, or phone call has actually been sent/processed "
+            "unless a real integration confirmed it — instead say you have noted the preference and queued follow-up.\n"
+            "4. If a previous solution failed or was marked unhelpful, explicitly acknowledge it and NEVER suggest "
+            "that same failed solution again as if it were new. Offer a genuinely different next step or call "
+            "`flag_human_handoff` to escalate.\n"
+            "5. NEVER fabricate order statuses, delivery updates, tracking numbers, refunds, or actions taken. "
+            "If specific information is unavailable, clearly say so.\n"
+            "6. If `simulated_orders` has demo records, clearly frame them as demo/simulated store tracking.\n"
+            "7. When escalating via `flag_human_handoff`, clearly tell the customer that a support ticket has been "
+            "queued for a human specialist (do NOT imply a human agent has already replied).\n\n"
             f"Customer Profile:\n"
             f"- Name: {customer_profile.get('name')}\n"
             f"- Customer ID: {customer_profile.get('customer_id')}\n"
             f"- Email: {customer_profile.get('email')}\n"
+            f"- Preferred Contact Channel: {pref_channel}\n"
             f"- Plan Tier: {customer_profile.get('plan_tier')}\n"
             f"- Technical Environment: {customer_profile.get('technical_env') or 'Not specified'}\n"
             f"- Simulated Demo Orders:\n{orders_json}\n\n"
             f"Retrieved Hindsight Memories:\n{memory_block}\n"
+            f"{failed_block}"
             f"{reflection_block}"
         )
 

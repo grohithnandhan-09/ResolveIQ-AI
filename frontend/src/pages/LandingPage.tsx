@@ -1,226 +1,366 @@
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
+  Bot,
   Brain,
-  CheckCircle2,
-  GitBranch,
-  Layers,
-  MessageSquare,
+  Lock,
   Moon,
+  RotateCcw,
+  Send,
   ShieldCheck,
   Sparkles,
   Sun,
-  Zap,
+  User as UserIcon,
 } from 'lucide-react';
+import { getDefaultHomeRoute, useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { api } from '../services/api';
 import { BrandLogo } from '../components/StatusBadges';
 
+interface GuestMessage {
+  id: string;
+  sender: 'customer' | 'ai';
+  content: string;
+  timestamp: string;
+  responseTimeMs?: number;
+}
+
+const WELCOME_MESSAGE =
+  "Hello! Welcome to ResolveIQ AI. I'm your intelligent support assistant. I remember your previous interactions, so you don't have to explain everything again. How can I help you today?";
+
+const SUGGESTED_STARTERS = [
+  'My order delivery is delayed. What can I do?',
+  'I already tried reinstalling the app, but it still crashes.',
+  'How do I update my contact preference to email?',
+  'How does ResolveIQ AI remember my previous issues?',
+];
+
 export default function LandingPage() {
+  const { user } = useAuth();
   const { theme, toggleTheme } = useTheme();
+  const [messages, setMessages] = useState<GuestMessage[]>([
+    {
+      id: 'welcome',
+      sender: 'ai',
+      content: WELCOME_MESSAGE,
+      timestamp: new Date().toISOString(),
+    },
+  ]);
+  const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, sending]);
+
+  const sendMessage = async (text: string) => {
+    const clean = text.trim();
+    if (!clean || sending) return;
+
+    setError('');
+    const userMsg: GuestMessage = {
+      id: `u-${Date.now()}`,
+      sender: 'customer',
+      content: clean,
+      timestamp: new Date().toISOString(),
+    };
+    const nextMessages = [...messages, userMsg];
+    setMessages(nextMessages);
+    setInput('');
+    setSending(true);
+
+    try {
+      const historyPayload = nextMessages
+        .filter((m) => m.id !== 'welcome')
+        .slice(-10)
+        .map((m) => ({ sender: m.sender, content: m.content }));
+
+      const res = await api.post<{
+        reply: string;
+        llm_status: string;
+        llm_error?: string | null;
+        response_time_ms: number;
+      }>('/api/chat/public', {
+        message: clean,
+        history: historyPayload.slice(0, -1),
+      });
+
+      const aiMsg: GuestMessage = {
+        id: `a-${Date.now()}`,
+        sender: 'ai',
+        content: res.reply,
+        timestamp: new Date().toISOString(),
+        responseTimeMs: res.response_time_ms,
+      };
+      setMessages((prev) => [...prev, aiMsg]);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reach ResolveIQ AI right now. Please try again.'
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    sendMessage(input);
+  };
+
+  const handleReset = () => {
+    setError('');
+    setMessages([
+      {
+        id: 'welcome',
+        sender: 'ai',
+        content: WELCOME_MESSAGE,
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+  };
+
+  const workspaceRoute = getDefaultHomeRoute(user);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100">
-      {/* Top Navbar */}
-      <header className="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-[#070B14]/80 backdrop-blur-xl">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-          <BrandLogo />
-          <div className="flex items-center gap-3">
+    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100">
+      {/* Clean Header */}
+      <header className="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-[#070B14]/85 backdrop-blur-xl">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <Link to="/" className="shrink-0">
+            <BrandLogo />
+          </Link>
+
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
               onClick={toggleTheme}
-              className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               aria-label="Toggle theme"
             >
               {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
-            <Link to="/login" className="btn-secondary hidden sm:inline-flex">
-              Sign In
-            </Link>
-            <Link to="/app/demo" className="btn-primary">
-              Launch Live Demo <ArrowRight className="w-4 h-4" />
-            </Link>
+
+            {user ? (
+              <Link to={workspaceRoute} className="btn-primary text-xs sm:text-sm px-3.5 py-2">
+                {user.role === 'customer' ? 'My Support Chat' : 'Open Workspace'}
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            ) : (
+              <>
+                <Link to="/login" className="btn-secondary text-xs sm:text-sm px-3 sm:px-4 py-2">
+                  Sign In
+                </Link>
+                <Link
+                  to="/register"
+                  className="btn-primary text-xs sm:text-sm px-3 sm:px-4 py-2 hidden sm:inline-flex"
+                >
+                  Create Account
+                </Link>
+              </>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Hero Section */}
-      <section className="relative overflow-hidden pt-16 pb-20 sm:pt-24 sm:pb-28">
-        <div className="absolute inset-0 pointer-events-none">
-          <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[780px] h-[420px] bg-gradient-to-r from-blue-600/20 via-indigo-600/15 to-violet-600/20 blur-3xl rounded-full" />
-        </div>
-        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 text-center">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 mb-6">
+      {/* Main Customer-First AI Chat Experience */}
+      <main className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-8">
+        {/* Compact Intro Header */}
+        <div className="text-center mb-5 space-y-2">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
             <Sparkles className="w-3.5 h-3.5" />
-            Built for Hack With Hyderabad 4.0 • Powered by Hindsight &amp; Groq
+            Intelligent Support That Never Forgets
           </div>
-          <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight max-w-4xl mx-auto leading-[1.08]">
-            Support That Remembers.{' '}
-            <span className="bg-gradient-to-r from-blue-500 via-indigo-500 to-violet-500 bg-clip-text text-transparent">
-              Intelligence That Improves.
-            </span>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
+            How can we help you today?
           </h1>
-          <p className="mt-6 text-lg sm:text-xl text-slate-600 dark:text-slate-300 max-w-2xl mx-auto leading-relaxed">
-            Traditional chatbots forget everything the moment a session ends.{' '}
-            <strong className="text-slate-900 dark:text-white">ResolveIQ AI</strong> integrates
-            genuine persistent memory via <strong className="text-blue-500">Hindsight by Vectorize</strong>{' '}
-            so every customer is remembered across orders, preferences, and past resolutions.
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-xl mx-auto">
+            Chat with ResolveIQ AI right away. Sign in or create a free customer account to save
+            your history, preferences, and support tickets across sessions.
           </p>
-          <div className="mt-9 flex flex-wrap items-center justify-center gap-4">
-            <Link to="/app/demo" className="btn-primary px-6 py-3 text-base">
-              Try CUST1001 Memory Demo <ArrowRight className="w-4 h-4" />
-            </Link>
-            <Link to="/login" className="btn-secondary px-6 py-3 text-base">
-              Open Support Workspace
-            </Link>
-          </div>
         </div>
 
-        {/* Dashboard Preview Card */}
-        <div className="relative max-w-6xl mx-auto px-4 sm:px-6 mt-16">
-          <div className="glass-panel p-4 sm:p-6 shadow-glow">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full bg-rose-500/80" />
-                <span className="w-3 h-3 rounded-full bg-amber-500/80" />
-                <span className="w-3 h-3 rounded-full bg-emerald-500/80" />
-                <span className="ml-2 text-xs font-mono text-slate-500">
-                  resolveiq.ai/app/demo — Before vs After Hindsight Memory
+        {/* Chat Container */}
+        <div className="flex-1 flex flex-col glass-panel overflow-hidden min-h-[500px] sm:min-h-[560px] shadow-glow">
+          {/* Chat Header Bar */}
+          <div className="px-4 sm:px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2 bg-white/60 dark:bg-[#0B1120]/60">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-violet-600 flex items-center justify-center text-white">
+                <Bot className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-sm font-semibold leading-tight flex items-center gap-2">
+                  ResolveIQ Assistant
+                  <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                    Online
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {user
+                    ? `Signed in as ${user.full_name}`
+                    : 'Guest session · Sign in to enable persistent memory'}
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={handleReset}
+              className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              title="Start a new chat"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">New Chat</span>
+            </button>
+          </div>
+
+          {/* Messages Area */}
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+            {messages.map((m) => (
+              <div
+                key={m.id}
+                className={`flex gap-2.5 ${m.sender === 'customer' ? 'justify-end' : 'justify-start'}`}
+              >
+                {m.sender === 'ai' && (
+                  <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0 mt-0.5">
+                    <Bot className="w-4 h-4" />
+                  </div>
+                )}
+
+                <div
+                  className={`max-w-[85%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                    m.sender === 'customer'
+                      ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-br-sm'
+                      : 'bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 rounded-bl-sm'
+                  }`}
+                >
+                  <div className="whitespace-pre-wrap">{m.content}</div>
+                  <div
+                    className={`mt-1.5 text-[10px] flex items-center gap-2 ${
+                      m.sender === 'customer' ? 'text-blue-100' : 'text-slate-400'
+                    }`}
+                  >
+                    <span>
+                      {new Date(m.timestamp).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    {m.responseTimeMs ? <span>· {m.responseTimeMs}ms</span> : null}
+                  </div>
+                </div>
+
+                {m.sender === 'customer' && (
+                  <div className="w-7 h-7 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 mt-0.5">
+                    <UserIcon className="w-4 h-4" />
+                  </div>
+                )}
+              </div>
+            ))}
+
+            {/* Suggested Starters (only before user sends first message) */}
+            {messages.length === 1 && !sending && (
+              <div className="pt-2 space-y-2">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400 pl-9">
+                  Try asking
+                </div>
+                <div className="flex flex-wrap gap-2 pl-0 sm:pl-9">
+                  {SUGGESTED_STARTERS.map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      onClick={() => sendMessage(starter)}
+                      className="text-left text-xs px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1424] hover:border-blue-500/40 hover:bg-blue-500/5 text-slate-700 dark:text-slate-200 transition-all"
+                    >
+                      {starter}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {sending && (
+              <div className="flex gap-2.5 items-start">
+                <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-500 flex items-center justify-center shrink-0">
+                  <Bot className="w-4 h-4" />
+                </div>
+                <div className="px-4 py-3 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 flex items-center gap-2">
+                  <span className="flex gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-bounce [animation-delay:0.15s]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-bounce [animation-delay:0.3s]" />
+                  </span>
+                  ResolveIQ AI is thinking...
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-500">
+                {error}
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          {/* Guest Persistence Banner */}
+          {!user && (
+            <div className="px-4 py-2 bg-blue-500/5 border-t border-blue-500/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <Lock className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span>
+                  Want ResolveIQ AI to remember your orders, preferences &amp; past fixes across
+                  visits?
                 </span>
               </div>
-              <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 font-medium">
-                Bank: resolveiq-cust-cust1001
-              </span>
+              <Link
+                to="/register"
+                className="text-blue-600 dark:text-blue-400 font-semibold hover:underline shrink-0"
+              >
+                Create Free Account →
+              </Link>
             </div>
-            <div className="grid md:grid-cols-2 gap-4 pt-5">
-              <div className="p-4 rounded-xl bg-slate-100/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800">
-                <div className="text-xs font-semibold uppercase tracking-wider text-rose-500 mb-2">
-                  Before Memory (Stateless Chatbot)
-                </div>
-                <p className="text-xs text-slate-500 mb-2">Customer: &ldquo;Can you update me about my order?&rdquo;</p>
-                <p className="text-sm text-slate-700 dark:text-slate-300">
-                  &ldquo;I&apos;d be happy to check! Could you please provide your order number, email
-                  address, and describe the issue you&apos;re experiencing?&rdquo;
-                </p>
-              </div>
-              <div className="p-4 rounded-xl bg-gradient-to-br from-blue-600/10 to-violet-600/10 border border-blue-500/30">
-                <div className="text-xs font-semibold uppercase tracking-wider text-blue-500 mb-2">
-                  After Memory (ResolveIQ + Hindsight)
-                </div>
-                <p className="text-xs text-slate-500 mb-2">Customer: &ldquo;Can you update me about my order?&rdquo;</p>
-                <p className="text-sm text-slate-800 dark:text-slate-100">
-                  &ldquo;Welcome back, Alex. I remember your delayed order <strong>ORD101</strong> and
-                  that our previous tracking refresh didn&apos;t resolve it. I&apos;ve flagged it for
-                  priority reroute and will send your updates via <strong>email</strong> as preferred.&rdquo;
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
+          )}
 
-      {/* How Hindsight Works */}
-      <section className="py-20 border-t border-slate-200/80 dark:border-slate-800/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="text-center max-w-2xl mx-auto mb-14">
-            <h2 className="text-3xl font-bold tracking-tight">How Persistent AI Memory Works</h2>
-            <p className="mt-3 text-slate-600 dark:text-slate-400">
-              Built on Hindsight&apos;s biomimetic memory lifecycle—isolated per customer memory bank.
-            </p>
-          </div>
-          <div className="grid md:grid-cols-3 gap-6">
-            {[
-              {
-                step: '01 · RETAIN',
-                title: 'Capture Facts & Preferences',
-                desc: 'Every conversation, complaint, technical detail, and resolution outcome is retained into a dedicated per-customer Hindsight bank.',
-                icon: Layers,
-              },
-              {
-                step: '02 · RECALL',
-                title: 'TEMPR Multi-Strategy Retrieval',
-                desc: 'Semantic, keyword, entity graph, and temporal signals fetch relevant history before Groq generates a single token.',
-                icon: Brain,
-              },
-              {
-                step: '03 · REFLECT',
-                title: 'Reason & Never Repeat Failures',
-                desc: 'Hindsight synthesizes unresolved issues, communication preferences, and failed remedies so agents deliver smarter resolutions.',
-                icon: GitBranch,
-              },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <div key={item.step} className="card-surface p-6 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-mono font-semibold text-blue-500">{item.step}</span>
-                    <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-500 flex items-center justify-center">
-                      <Icon className="w-5 h-5" />
-                    </div>
-                  </div>
-                  <h3 className="text-lg font-semibold">{item.title}</h3>
-                  <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">{item.desc}</p>
-                </div>
-              );
-            })}
-          </div>
+          {/* Chat Input */}
+          <form
+            onSubmit={handleSubmit}
+            className="p-3 sm:p-4 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/70 dark:bg-[#0B1120]/70 flex items-center gap-2"
+          >
+            <input
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Describe your issue or ask a question..."
+              className="input-field flex-1"
+              disabled={sending}
+              aria-label="Message ResolveIQ AI"
+            />
+            <button
+              type="submit"
+              disabled={sending || !input.trim()}
+              className="btn-primary px-4 shrink-0"
+              aria-label="Send message"
+            >
+              <Send className="w-4 h-4" />
+              <span className="hidden sm:inline">Send</span>
+            </button>
+          </form>
         </div>
-      </section>
 
-      {/* Enterprise Capabilities */}
-      <section className="py-20 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/40 dark:bg-[#0B1120]/50">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {[
-              {
-                icon: MessageSquare,
-                title: 'Context-Aware Support Chat',
-                desc: 'Groq LPU-powered responses enriched with live Hindsight memory and transparent citations.',
-              },
-              {
-                icon: CheckCircle2,
-                title: 'Feedback-Driven Learning',
-                desc: 'Helpful / Not Helpful & resolution outcomes are retained so failed remedies are never repeated.',
-              },
-              {
-                icon: ShieldCheck,
-                title: 'Customer Isolation & Privacy',
-                desc: 'Dedicated Hindsight bank per customer ID with inspect, correct, invalidate, and clear controls.',
-              },
-              {
-                icon: Zap,
-                title: 'Smart Ticket AI Assist',
-                desc: 'Draft ticket resolutions backed by full customer conversation history and preferences.',
-              },
-              {
-                icon: Brain,
-                title: 'Memory Inspector & Timeline',
-                desc: 'Audit Day-by-Day memory evolution and verify exactly which memories influenced each reply.',
-              },
-              {
-                icon: Sparkles,
-                title: 'Unresolved & Repeat Detection',
-                desc: 'Automatically surfaces recurring complaints and flags complex cases for human handoff.',
-              },
-            ].map((feat) => {
-              const Icon = feat.icon;
-              return (
-                <div key={feat.title} className="card-surface p-6 space-y-2.5">
-                  <Icon className="w-5 h-5 text-violet-500" />
-                  <h3 className="font-semibold text-base">{feat.title}</h3>
-                  <p className="text-sm text-slate-600 dark:text-slate-400">{feat.desc}</p>
-                </div>
-              );
-            })}
-          </div>
+        {/* Subtle Privacy & Memory Footer Strip */}
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-slate-500">
+          <span className="inline-flex items-center gap-1.5">
+            <Brain className="w-3.5 h-3.5 text-blue-500" /> Powered by Hindsight Persistent Memory
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> Isolated Per-Customer Memory
+            Banks
+          </span>
         </div>
-      </section>
-
-      {/* Footer */}
-      <footer className="border-t border-slate-200 dark:border-slate-800 py-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-slate-500">
-          <BrandLogo />
-          <div>ResolveIQ AI — Hack With Hyderabad 4.0 • Powered by Hindsight by Vectorize &amp; Groq</div>
-        </div>
-      </footer>
+      </main>
     </div>
   );
 }

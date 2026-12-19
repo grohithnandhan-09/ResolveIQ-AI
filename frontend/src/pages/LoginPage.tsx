@@ -1,22 +1,17 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, KeyRound, Lock, Mail } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowRight, Lock, Mail, ShieldCheck } from 'lucide-react';
+import { getDefaultHomeRoute, useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { BrandLogo } from '../components/StatusBadges';
-
-const DEMO_ACCOUNTS = [
-  { label: 'Admin', email: 'admin@resolveiq.ai', pass: 'Admin@123', role: 'Full Admin & Config' },
-  { label: 'Support Agent', email: 'agent@resolveiq.ai', pass: 'Agent@123', role: 'Agent Workspace' },
-  { label: 'Alex (CUST1001)', email: 'alex@customer.demo', pass: 'Customer@123', role: 'Customer Portal' },
-];
 
 export default function LoginPage() {
   const { login } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
-  const [email, setEmail] = useState('agent@resolveiq.ai');
-  const [password, setPassword] = useState('Agent@123');
+  const location = useLocation();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -25,27 +20,22 @@ export default function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      await login(email, password);
+      const user = await login(email.trim(), password);
       showToast('Signed in to ResolveIQ AI', 'success');
-      navigate('/app/dashboard');
+      const state = location.state as { from?: string } | null;
+      const fromPath = state?.from;
+      const customerAllowed = ['/app/chat', '/app/tickets', '/app/memory', '/app/timeline'];
+      if (
+        fromPath &&
+        fromPath.startsWith('/app/') &&
+        (user.role !== 'customer' || customerAllowed.some((p) => fromPath.startsWith(p)))
+      ) {
+        navigate(fromPath, { replace: true });
+      } else {
+        navigate(getDefaultHomeRoute(user), { replace: true });
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const quickLogin = async (demoEmail: string, demoPass: string) => {
-    setEmail(demoEmail);
-    setPassword(demoPass);
-    setError('');
-    setSubmitting(true);
-    try {
-      await login(demoEmail, demoPass);
-      showToast(`Signed in as ${demoEmail}`, 'success');
-      navigate('/app/dashboard');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      setError(err instanceof Error ? err.message : 'Invalid email or password.');
     } finally {
       setSubmitting(false);
     }
@@ -62,9 +52,9 @@ export default function LoginPage() {
 
         <div className="glass-panel p-6 sm:p-8 space-y-6">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Welcome back</h1>
+            <h1 className="text-2xl font-bold tracking-tight">Sign in to ResolveIQ AI</h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Sign in to access persistent AI support &amp; Hindsight memory tools.
+              Access your personal support history, tickets, and persistent memory controls.
             </p>
           </div>
 
@@ -82,10 +72,11 @@ export default function LoginPage() {
                 <input
                   type="email"
                   required
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="input-field pl-10"
-                  placeholder="you@company.com"
+                  placeholder="you@example.com"
                 />
               </div>
             </div>
@@ -97,10 +88,11 @@ export default function LoginPage() {
                 <input
                   type="password"
                   required
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="input-field pl-10"
-                  placeholder="••••••••"
+                  placeholder="Enter your password"
                 />
               </div>
             </div>
@@ -110,35 +102,27 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-              <KeyRound className="w-3.5 h-3.5" /> Quick Demo Accounts
-            </div>
-            <div className="grid gap-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.email}
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => quickLogin(acc.email, acc.pass)}
-                  className="flex items-center justify-between px-3 py-2 rounded-xl text-left text-xs bg-slate-100 dark:bg-slate-900 hover:bg-blue-500/10 border border-slate-200 dark:border-slate-800 transition-colors"
-                >
-                  <div>
-                    <div className="font-semibold text-slate-800 dark:text-slate-100">{acc.label}</div>
-                    <div className="text-slate-500 font-mono">{acc.email}</div>
-                  </div>
-                  <span className="text-blue-500 font-medium">{acc.role} →</span>
-                </button>
-              ))}
-            </div>
+          <div className="p-3 rounded-xl bg-blue-500/5 border border-blue-500/15 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+            <ShieldCheck className="w-4 h-4 text-blue-500 shrink-0 mt-0.5" />
+            <span>
+              Your conversations and memory bank are strictly isolated per account and protected by
+              role-based access control.
+            </span>
           </div>
 
-          <p className="text-center text-sm text-slate-500">
-            Need an account?{' '}
-            <Link to="/register" className="text-blue-500 hover:underline font-medium">
-              Create one
-            </Link>
-          </p>
+          <div className="text-center space-y-2 text-sm text-slate-500">
+            <p>
+              New customer?{' '}
+              <Link to="/register" className="text-blue-500 hover:underline font-medium">
+                Create an account
+              </Link>
+            </p>
+            <p>
+              <Link to="/" className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                ← Back to Support Chat
+              </Link>
+            </p>
+          </div>
         </div>
       </div>
     </div>

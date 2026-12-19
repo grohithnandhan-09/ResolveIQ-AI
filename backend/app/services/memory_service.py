@@ -164,6 +164,7 @@ async def retain_feedback_memory(
 async def get_smart_customer_context(
     db: Session,
     customer: Customer,
+    include_reflection: bool = True,
 ) -> Dict[str, Any]:
     """Build Smart Customer Context: DB signals (unresolved/repeated issues) + Hindsight reflect."""
     tickets = (
@@ -191,28 +192,36 @@ async def get_smart_customer_context(
         f for f in feedbacks if f.feedback_type in ("helpful", "issue_resolved")
     ]
 
-    reflect_result = await hindsight_service.reflect(
-        customer_id=customer.customer_id,
-        query=(
-            f"Summarize {customer.name}'s active issues, communication preferences, "
-            "technical environment, and which past solutions worked or failed."
-        ),
-        budget="low",
-    )
-    if reflect_result.status != "not_configured":
-        log_memory_activity(
-            db=db,
+    reflect_status = "skipped"
+    reflect_text = None
+    reflect_error = None
+    if include_reflection:
+        reflect_result = await hindsight_service.reflect(
             customer_id=customer.customer_id,
-            operation="reflect",
-            result=reflect_result,
-            summary=(
-                "Synthesized customer context via Hindsight reflect."
-                if reflect_result.success
-                else f"Reflect failed: {reflect_result.error}"
+            query=(
+                f"Summarize {customer.name}'s active issues, communication preferences, "
+                "technical environment, and which past solutions worked or failed."
             ),
-            category="reflection",
-            items_affected=1 if reflect_result.success else 0,
+            budget="low",
         )
+        reflect_status = reflect_result.status
+        reflect_error = reflect_result.error
+        if reflect_result.success and isinstance(reflect_result.data, dict):
+            reflect_text = reflect_result.data.get("text")
+        if reflect_result.status != "not_configured":
+            log_memory_activity(
+                db=db,
+                customer_id=customer.customer_id,
+                operation="reflect",
+                result=reflect_result,
+                summary=(
+                    "Synthesized customer context via Hindsight reflect."
+                    if reflect_result.success
+                    else f"Reflect failed: {reflect_result.error}"
+                ),
+                category="reflection",
+                items_affected=1 if reflect_result.success else 0,
+            )
 
     return {
         "customer_id": customer.customer_id,
@@ -225,28 +234,102 @@ async def get_smart_customer_context(
         "repeated_categories": repeated_categories,
         "failed_resolution_count": len(failed_feedbacks),
         "successful_resolution_count": len(successful_feedbacks),
-        "hindsight_reflection_status": reflect_result.status,
-        "hindsight_reflection": reflect_result.data.get("text") if reflect_result.success and isinstance(reflect_result.data, dict) else None,
-        "hindsight_error": reflect_result.error,
+        "hindsight_reflection_status": reflect_status,
+        "hindsight_reflection": reflect_text,
+        "hindsight_error": reflect_error,
     }
+
+
+_FAILED_KEYWORDS = (
+    "did not help",
+    "didn't help",
+    "didn't work",
+    "did not work",
+    "not resolved",
+    "still not working",
+    "still broken",
+    "still failing",
+    "already tried",
+    "unhelpful",
+    "failed to help",
+    "not helpful",
+    "issue was not resolved",
+)
+
+
+def extract_failed_attempts(
+    db: Session,
+    customer_id: str,
+    retrieved_memories: List[Dict[str, Any]],
+) -> List[str]:
+    """Identify previously failed troubleshooting attempts from Hindsight memories and DB feedback."""
+    attempts: List[str] = []
+    seen = set()
+
+    for mem in retrieved_memories:
+        text = str(mem.get("text") or "").strip()
+        if not text:
+            continue
+        low = text.lower()
+        tags = [str(t).lower() for t in (mem.get("tags") or [])]
+        if (
+            any(kw in low for kw in _FAILED_KEYWORDS)
+            or "failed_resolution" in tags
+            or "issue_not_resolved" in tags
+            or "not_helpful" in tags
+        ):
+            short = text[:200]
+            if short.lower() not in seen:
+                seen.add(short.lower())
+                attempts.append(short)
+
+    feedbacks = (
+        db.query(Feedback)
+        .filter(
+            Feedback.customer_id == customer_id,
+            Feedback.feedback_type.in_(["not_helpful", "issue_not_resolved"]),
+        )
+        .order_by(Feedback.created_at.desc())
+        .limit(4)
+        .all()
+    )
+    for fb in feedbacks:
+        note = (fb.comment or fb.feedback_type.replace("_", " ")).strip()
+        if note and note.lower() not in seen:
+            seen.add(note.lower())
+            attempts.append(note[:200])
+
+    return attempts[:6]
 
 
 def build_memory_explanation(
     use_memory: bool,
     recall_result: HindsightOperationResult,
+    preferred_channel: str = "",
+    failed_attempts: Optional[List[str]] = None,
 ) -> str:
     """Create a transparent explanation of which Hindsight memories shaped the AI response."""
     if not use_memory:
-        return "Memory disabled (Before-Memory baseline comparison): no Hindsight context was retrieved or injected."
+        return "Memory disabled: no Hindsight context was retrieved or injected for this turn."
     if recall_result.status == "not_configured":
         return "Hindsight API key is not configured. No external memories could be retrieved."
     if not recall_result.success:
-        return f"Hindsight recall failed ({recall_result.error}); response generated without external memory."
-    if not recall_result.raw_items:
-        return "Hindsight recall succeeded and found 0 prior memories in this customer's bank."
+        return f"Hindsight recall failed ({recall_result.error}); response generated safely without external memory."
 
-    snippets = [f"[{m.get('type') or 'fact'}] {m.get('text', '')[:110]}" for m in recall_result.raw_items[:4]]
-    return (
-        f"Retrieved {len(recall_result.raw_items)} Hindsight memories and injected them into Groq context: "
-        + " | ".join(snippets)
-    )
+    parts: List[str] = []
+    if not recall_result.raw_items:
+        parts.append("Hindsight recall succeeded with 0 prior memories in this customer's bank.")
+    else:
+        snippets = [f"[{m.get('type') or 'fact'}] {m.get('text', '')[:110]}" for m in recall_result.raw_items[:4]]
+        parts.append(
+            f"Retrieved {len(recall_result.raw_items)} Hindsight memories and injected them into Groq context: "
+            + " | ".join(snippets)
+        )
+
+    if preferred_channel:
+        parts.append(f"Preference applied: {preferred_channel}.")
+    if failed_attempts:
+        parts.append(
+            f"Avoided repeating {len(failed_attempts)} previously unsuccessful troubleshooting attempt(s)."
+        )
+    return " ".join(parts)

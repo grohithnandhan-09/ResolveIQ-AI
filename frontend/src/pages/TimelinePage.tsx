@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Brain, GitCommitHorizontal, MessageSquare, ThumbsUp } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -31,8 +32,13 @@ interface TimelineResponse {
 
 export default function TimelinePage() {
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [customerId, setCustomerId] = useState(user?.customer_id || 'CUST1001');
+  const [customerId, setCustomerId] = useState(
+    user?.role === 'customer'
+      ? user.customer_id || ''
+      : (searchParams.get('customerId') || 'CUST1001').toUpperCase()
+  );
   const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<TimelineEvent | null>(null);
   const [loading, setLoading] = useState(true);
@@ -42,6 +48,10 @@ export default function TimelinePage() {
   }, []);
 
   useEffect(() => {
+    if (!customerId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     api
       .get<TimelineResponse>(`/api/customers/${encodeURIComponent(customerId)}/timeline`)
@@ -49,6 +59,7 @@ export default function TimelinePage() {
         setTimeline(res);
         setSelectedEvent(res.events[0] || null);
       })
+      .catch(() => setTimeline(null))
       .finally(() => setLoading(false));
   }, [customerId]);
 

@@ -71,14 +71,23 @@ class HindsightService:
         clean_id = "".join(c if c.isalnum() or c in "-_" else "-" for c in customer_id.lower())
         return f"{prefix}-cust-{clean_id}"
 
-    def _create_client(self) -> Hindsight:
+    def _create_client(self, timeout: float = 25.0) -> Hindsight:
         base_url, api_key = self.get_credentials()
         return Hindsight(
             base_url=base_url,
             api_key=api_key or None,
-            timeout=45.0,
+            timeout=timeout,
             user_agent="ResolveIQ-AI/1.0",
         )
+
+    @staticmethod
+    def _safe_dump(obj: Any) -> Any:
+        if hasattr(obj, "model_dump"):
+            try:
+                return obj.model_dump(mode="json")
+            except TypeError:
+                return obj.model_dump()
+        return obj
 
     async def check_health(self) -> HindsightOperationResult:
         if not self.is_configured():
@@ -87,13 +96,13 @@ class HindsightService:
                 success=False,
                 error="HINDSIGHT_API_KEY is not configured.",
             )
-        client = self._create_client()
+        client = self._create_client(timeout=12.0)
         try:
             version = await client.aget_version()
             return HindsightOperationResult(
                 status="connected",
                 success=True,
-                data=version.model_dump() if hasattr(version, "model_dump") else str(version),
+                data=self._safe_dump(version) if hasattr(version, "model_dump") else str(version),
             )
         except Exception as exc:
             logger.warning("Hindsight health check failed: %s", exc)
@@ -137,7 +146,7 @@ class HindsightService:
             return HindsightOperationResult(
                 status="connected",
                 success=True,
-                data=profile.model_dump() if hasattr(profile, "model_dump") else {"bank_id": bank_id},
+                data=self._safe_dump(profile) if hasattr(profile, "model_dump") else {"bank_id": bank_id},
             )
         except Exception as exc:
             logger.warning("Hindsight ensure_bank(%s) failed: %s", bank_id, exc)
@@ -173,7 +182,7 @@ class HindsightService:
                 resolve_entities=True,
                 retain_async=False,
             )
-            data = resp.model_dump() if hasattr(resp, "model_dump") else {"success": True, "bank_id": bank_id}
+            data = resp.model_dump(mode="json") if hasattr(resp, "model_dump") else {"success": True, "bank_id": bank_id}
             return HindsightOperationResult(status="connected", success=bool(getattr(resp, "success", True)), data=data)
         except Exception as exc:
             logger.warning("Hindsight retain(%s) failed: %s", bank_id, exc)
@@ -210,18 +219,27 @@ class HindsightService:
                 tags=tags,
             )
             items: List[Dict[str, Any]] = []
+            seen_keys = set()
             for r in getattr(resp, "results", []) or []:
+                text_val = str(getattr(r, "text", "") or "").strip()
+                if not text_val:
+                    continue
+                item_id = str(getattr(r, "id", "") or "")
+                dedupe_key = item_id or text_val.lower()
+                if dedupe_key in seen_keys:
+                    continue
+                seen_keys.add(dedupe_key)
                 raw_scores = getattr(r, "scores", None)
                 if hasattr(raw_scores, "model_dump"):
-                    scores_dict = raw_scores.model_dump(mode="json")
+                    scores_dict = self._safe_dump(raw_scores)
                 elif isinstance(raw_scores, dict):
                     scores_dict = raw_scores
                 else:
                     scores_dict = None
                 items.append(
                     {
-                        "id": str(getattr(r, "id", "") or ""),
-                        "text": str(getattr(r, "text", "") or ""),
+                        "id": item_id,
+                        "text": text_val,
                         "type": getattr(r, "type", None),
                         "context": getattr(r, "context", None),
                         "mentioned_at": str(r.mentioned_at) if getattr(r, "mentioned_at", None) else None,
@@ -269,7 +287,7 @@ class HindsightService:
             data = {
                 "text": getattr(resp, "text", ""),
                 "based_on": [
-                    f.model_dump() if hasattr(f, "model_dump") else str(f)
+                    self._safe_dump(f) if hasattr(f, "model_dump") else str(f)
                     for f in (getattr(resp, "based_on", None) or [])
                 ],
             }
@@ -366,7 +384,7 @@ class HindsightService:
             return HindsightOperationResult(
                 status="connected",
                 success=True,
-                data=updated.model_dump() if hasattr(updated, "model_dump") else {"id": memory_id},
+                data=self._safe_dump(updated) if hasattr(updated, "model_dump") else {"id": memory_id},
             )
         except Exception as exc:
             logger.warning("Hindsight update_memory(%s, %s) failed: %s", bank_id, memory_id, exc)
@@ -388,7 +406,7 @@ class HindsightService:
             return HindsightOperationResult(
                 status="connected",
                 success=True,
-                data=resp.model_dump() if hasattr(resp, "model_dump") else {"cleared": True},
+                data=self._safe_dump(resp) if hasattr(resp, "model_dump") else {"cleared": True},
             )
         except Exception as exc:
             logger.warning("Hindsight clear_bank_memories(%s) failed: %s", bank_id, exc)

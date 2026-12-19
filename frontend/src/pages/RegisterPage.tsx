@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Lock, Mail, User as UserIcon } from 'lucide-react';
+import { ArrowRight, Lock, Mail, ShieldCheck, User as UserIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import type { UserRole } from '../types';
 import { BrandLogo } from '../components/StatusBadges';
 
 export default function RegisterPage() {
@@ -13,22 +12,26 @@ export default function RegisterPage() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState<UserRole>('agent');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters long.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
       return;
     }
     setSubmitting(true);
     try {
-      await register(fullName, email, password, role);
-      showToast('Account created successfully!', 'success');
-      navigate('/app/dashboard');
+      await register(fullName.trim(), email.trim(), password);
+      showToast('Customer account created! Your private memory bank is ready.', 'success');
+      navigate('/app/chat', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
     } finally {
@@ -47,9 +50,9 @@ export default function RegisterPage() {
 
         <div className="glass-panel p-6 sm:p-8 space-y-6">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Create your account</h1>
+            <h1 className="text-2xl font-bold tracking-tight">Create your customer account</h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Join ResolveIQ AI as a support agent, admin, or customer.
+              Get your own persistent AI support history, ticket tracking, and privacy controls.
             </p>
           </div>
 
@@ -67,10 +70,11 @@ export default function RegisterPage() {
                 <input
                   type="text"
                   required
+                  minLength={2}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   className="input-field pl-10"
-                  placeholder="Alex Johnson"
+                  placeholder="Your full name"
                 />
               </div>
             </div>
@@ -82,10 +86,11 @@ export default function RegisterPage() {
                 <input
                   type="email"
                   required
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="input-field pl-10"
-                  placeholder="you@company.com"
+                  placeholder="you@example.com"
                 />
               </div>
             </div>
@@ -97,39 +102,62 @@ export default function RegisterPage() {
                 <input
                   type="password"
                   required
-                  minLength={6}
+                  minLength={8}
+                  autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="input-field pl-10"
-                  placeholder="Minimum 6 characters"
+                  placeholder="Minimum 8 characters"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1.5">Account Role</label>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as UserRole)}
-                className="input-field"
-              >
-                <option value="agent">Support Agent</option>
-                <option value="customer">Customer</option>
-                <option value="admin">Administrator</option>
-              </select>
+              <label className="block text-xs font-medium text-slate-500 mb-1.5">
+                Confirm Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="input-field pl-10"
+                  placeholder="Re-enter your password"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-emerald-500/5 border border-emerald-500/20 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+              <span>
+                Public registration creates a standard customer account with an isolated Hindsight
+                memory bank. Staff accounts are provisioned by administrators only.
+              </span>
             </div>
 
             <button type="submit" disabled={submitting} className="btn-primary w-full">
-              {submitting ? 'Creating account...' : 'Create Account'} <ArrowRight className="w-4 h-4" />
+              {submitting ? 'Creating account...' : 'Create Customer Account'}
+              <ArrowRight className="w-4 h-4" />
             </button>
           </form>
 
-          <p className="text-center text-sm text-slate-500">
-            Already have an account?{' '}
-            <Link to="/login" className="text-blue-500 hover:underline font-medium">
-              Sign in
-            </Link>
-          </p>
+          <div className="text-center space-y-2 text-sm text-slate-500">
+            <p>
+              Already have an account?{' '}
+              <Link to="/login" className="text-blue-500 hover:underline font-medium">
+                Sign in
+              </Link>
+            </p>
+            <p>
+              <Link to="/" className="text-xs text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+                ← Back to Support Chat
+              </Link>
+            </p>
+          </div>
         </div>
       </div>
     </div>

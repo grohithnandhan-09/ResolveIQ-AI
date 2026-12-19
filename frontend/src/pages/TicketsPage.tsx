@@ -267,12 +267,18 @@ export default function TicketsPage() {
                     <h2 className="font-semibold text-base mt-0.5">{selectedTicket.subject}</h2>
                     <div className="text-xs text-slate-500 mt-1">
                       Customer:{' '}
-                      <Link
-                        to={`/app/customers/${selectedTicket.customer_id}`}
-                        className="text-blue-500 hover:underline font-medium"
-                      >
-                        {selectedTicket.customer_name} ({selectedTicket.customer_id})
-                      </Link>
+                      {canManage ? (
+                        <Link
+                          to={`/app/customers/${selectedTicket.customer_id}`}
+                          className="text-blue-500 hover:underline font-medium"
+                        >
+                          {selectedTicket.customer_name} ({selectedTicket.customer_id})
+                        </Link>
+                      ) : (
+                        <span className="font-medium text-slate-700 dark:text-slate-300">
+                          {selectedTicket.customer_name} ({selectedTicket.customer_id})
+                        </span>
+                      )}
                     </div>
                   </div>
                   <TicketStatusBadge status={selectedTicket.status} />
@@ -285,7 +291,17 @@ export default function TicketsPage() {
                 <div className="text-xs text-slate-500 flex flex-wrap gap-4">
                   <span>Created: {new Date(selectedTicket.created_at).toLocaleDateString()}</span>
                   <span>Updated: {new Date(selectedTicket.updated_at).toLocaleDateString()}</span>
+                  {!canManage && <span>Assigned: {selectedTicket.assigned_agent}</span>}
                 </div>
+
+                {!canManage && selectedTicket.resolution_notes && (
+                  <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs">
+                    <div className="font-semibold text-emerald-500 mb-1">Support Team Update</div>
+                    <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap">
+                      {selectedTicket.resolution_notes}
+                    </p>
+                  </div>
+                )}
 
                 {canManage && (
                   <>

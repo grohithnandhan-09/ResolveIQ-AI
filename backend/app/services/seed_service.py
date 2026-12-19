@@ -7,6 +7,7 @@ pages clearly distinguish seeded demo metrics from live production interactions.
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.core.security import hash_password
 from app.models.entities import (
     Conversation,
@@ -27,27 +28,28 @@ def seed_database(db: Session) -> None:
         return
 
     now = datetime.now(timezone.utc)
+    settings = get_settings()
 
     # 1. Demo Users (Admin, Support Agent, Customer)
     users = [
         User(
             full_name="Priya Nair",
             email="admin@resolveiq.ai",
-            hashed_password=hash_password("Admin@123"),
+            hashed_password=hash_password(settings.SEED_ADMIN_PASSWORD),
             role="admin",
             is_active=True,
         ),
         User(
             full_name="Marcus Vance",
             email="agent@resolveiq.ai",
-            hashed_password=hash_password("Agent@123"),
+            hashed_password=hash_password(settings.SEED_AGENT_PASSWORD),
             role="agent",
             is_active=True,
         ),
         User(
             full_name="Alex Johnson",
             email="alex@customer.demo",
-            hashed_password=hash_password("Customer@123"),
+            hashed_password=hash_password(settings.SEED_CUSTOMER_PASSWORD),
             role="customer",
             customer_id="CUST1001",
             is_active=True,

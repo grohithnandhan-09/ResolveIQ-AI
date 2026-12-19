@@ -16,12 +16,20 @@ services:
         value: "false"
       - key: JWT_SECRET_KEY
         generateValue: true
+      - key: CORS_ORIGINS
+        value: https://resolveiq-frontend-qvpi.onrender.com
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
       - key: HINDSIGHT_BASE_URL
         value: https://api.hindsight.vectorize.io
       - key: HINDSIGHT_BANK_PREFIX
         value: resolveiq
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
+      - key: SEED_AGENT_PASSWORD
+        sync: false
+      - key: SEED_CUSTOMER_PASSWORD
+        sync: false
       - key: GROQ_API_KEY
         sync: false
       - key: HINDSIGHT_API_KEY

@@ -6,7 +6,7 @@ Interactive Swagger documentation is automatically served by FastAPI at `/docs` 
 - `GET /api/health` — Backend liveness check.
 
 ## Authentication (`/api/auth`)
-- `POST /api/auth/register` — Register a new `admin`, `agent`, or `customer` account.
+- `POST /api/auth/register` — Public registration (creates a `customer` account only with an isolated Hindsight bank).
 - `POST /api/auth/login` — Authenticate and receive a JWT bearer token.
 - `GET /api/auth/me` — Retrieve the authenticated user's profile.
 
@@ -19,10 +19,12 @@ Interactive Swagger documentation is automatically served by FastAPI at `/docs` 
 - `GET /api/customers/{customer_id}/timeline` — Chronological timeline of interactions, feedback, and memory ops.
 
 ## AI Support Chat (`/api/chat`)
-- `GET /api/chat/conversations` — List conversations (filterable by `?customer_id=`).
-- `GET /api/chat/conversations/{conversation_uid}` — Get conversation with messages.
-- `DELETE /api/chat/conversations/{conversation_uid}` — Clear conversation thread.
-- `POST /api/chat/conversations/{conversation_uid}/escalate` — Escalate thread to human handoff.
+- `POST /api/chat/public` — Stateless guest customer support chat (no private data or Hindsight memory access).
+- `GET /api/chat/conversations` — List conversations (filterable by `?customer_id=`, `?escalated_only=`). Customers see only their own.
+- `GET /api/chat/conversations/{conversation_uid}` — Get conversation with messages (ownership enforced).
+- `DELETE /api/chat/conversations/{conversation_uid}` — Delete conversation thread (ownership enforced).
+- `POST /api/chat/conversations/{conversation_uid}/escalate` — Escalate thread and create/update a real support ticket (ownership enforced).
+- `POST /api/chat/conversations/{conversation_uid}/agent-reply` — Human specialist reply in a customer thread (`admin`/`agent`).
 - `POST /api/chat/send` — Recall Hindsight context -> Generate Groq reply -> Retain interaction.
 
 ## Hindsight Memory (`/api/memory`)

@@ -4,7 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, require_customer_scope, require_roles
 from app.database import get_db
 from app.models.entities import Customer, Ticket, User
 from app.schemas.schemas import TicketCreate, TicketOut, TicketUpdate
@@ -25,8 +25,10 @@ async def list_tickets(
     current_user: User = Depends(get_current_user),
 ):
     query = db.query(Ticket)
-    if current_user.role == "customer" and current_user.customer_id:
-        query = query.filter(Ticket.customer_id == current_user.customer_id)
+    if current_user.role == "customer":
+        if not current_user.customer_id:
+            return []
+        query = query.filter(Ticket.customer_id == current_user.customer_id.upper())
     elif customer_id:
         query = query.filter(Ticket.customer_id == customer_id.upper())
 
@@ -53,14 +55,16 @@ async def create_ticket(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    cid = payload.customer_id.upper()
-    if current_user.role == "customer" and current_user.customer_id != cid:
-        raise HTTPException(status_code=403, detail="Cannot create ticket for another customer.")
-
+    cid = require_customer_scope(current_user, payload.customer_id)
     customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail=f"Customer '{cid}' not found.")
 
+    assigned_agent = (
+        "Unassigned"
+        if current_user.role == "customer"
+        else (payload.assigned_agent.strip() or "Unassigned")
+    )
     ticket = Ticket(
         ticket_id=generate_ticket_id(db),
         customer_id=cid,
@@ -70,7 +74,7 @@ async def create_ticket(
         status="Open",
         subject=payload.subject.strip(),
         description=payload.description.strip(),
-        assigned_agent=payload.assigned_agent.strip() or "Unassigned",
+        assigned_agent=assigned_agent,
         is_demo_seeded=False,
     )
     db.add(ticket)

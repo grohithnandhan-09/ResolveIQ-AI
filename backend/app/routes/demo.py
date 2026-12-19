@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
+from app.core.security import require_roles
 from app.database import get_db
 from app.models.entities import Conversation, Customer, User
 from app.schemas.schemas import CompareMemoryRequest, DemoStepRequest
@@ -11,6 +11,7 @@ from app.services.hindsight_service import hindsight_service
 from app.services.llm_service import llm_service
 from app.services.memory_service import (
     build_memory_explanation,
+    extract_failed_attempts,
     log_memory_activity,
     recall_customer_context,
     retain_feedback_memory,
@@ -64,7 +65,7 @@ DEMO_SCENARIO_STEPS = [
 
 
 @router.get("/scenario")
-async def get_demo_scenario(current_user: User = Depends(get_current_user)):
+async def get_demo_scenario(current_user: User = Depends(require_roles("admin", "agent"))):
     return {
         "customer_id": "CUST1001",
         "customer_name": "Alex Johnson",
@@ -79,7 +80,7 @@ async def get_demo_scenario(current_user: User = Depends(get_current_user)):
 async def run_demo_step(
     payload: DemoStepRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("admin", "agent")),
 ):
     step_def = next((s for s in DEMO_SCENARIO_STEPS if s["step"] == payload.step_number), None)
     if not step_def:
@@ -100,16 +101,19 @@ async def run_demo_step(
         "name": customer.name,
         "email": customer.email,
         "plan_tier": customer.plan_tier,
+        "preferred_channel": customer.preferred_channel,
         "technical_env": customer.technical_env,
         "simulated_orders": customer.simulated_orders or [],
     }
 
+    failed_attempts = extract_failed_attempts(db, customer.customer_id, recall_res.raw_items)
     llm_res = await llm_service.generate_support_reply(
         customer_profile=profile,
         user_message=msg_text,
         conversation_history=[],
         retrieved_memories=recall_res.raw_items,
         use_memory=True,
+        failed_attempts=failed_attempts,
     )
 
     ai_reply = (
@@ -157,7 +161,12 @@ async def run_demo_step(
         "retained_to_hindsight": retained_ok,
         "hindsight_error": recall_res.error,
         "retrieved_memories": recall_res.raw_items,
-        "memory_explanation": build_memory_explanation(True, recall_res),
+        "memory_explanation": build_memory_explanation(
+            True,
+            recall_res,
+            preferred_channel=customer.preferred_channel,
+            failed_attempts=failed_attempts,
+        ),
     }
 
 
@@ -165,7 +174,7 @@ async def run_demo_step(
 async def compare_before_and_after_memory(
     payload: CompareMemoryRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("admin", "agent")),
 ):
     """Side-by-side BEFORE MEMORY (stateless) vs AFTER MEMORY (Hindsight-powered) comparison."""
     cid = payload.customer_id.upper()
@@ -178,6 +187,7 @@ async def compare_before_and_after_memory(
         "name": customer.name,
         "email": customer.email,
         "plan_tier": customer.plan_tier,
+        "preferred_channel": customer.preferred_channel,
         "technical_env": customer.technical_env,
         "simulated_orders": customer.simulated_orders or [],
     }
@@ -193,12 +203,14 @@ async def compare_before_and_after_memory(
 
     # 2. AFTER MEMORY (live Hindsight recall + context-aware Groq completion)
     recall_res = await recall_customer_context(db=db, customer=customer, query=payload.message, budget="mid")
+    failed_attempts = extract_failed_attempts(db, customer.customer_id, recall_res.raw_items)
     after_llm = await llm_service.generate_support_reply(
         customer_profile=profile,
         user_message=payload.message,
         conversation_history=[],
         retrieved_memories=recall_res.raw_items,
         use_memory=True,
+        failed_attempts=failed_attempts,
     )
 
     return {
@@ -220,7 +232,12 @@ async def compare_before_and_after_memory(
             "hindsight_status": recall_res.status,
             "hindsight_error": recall_res.error,
             "memories_used": recall_res.raw_items,
-            "memory_explanation": build_memory_explanation(True, recall_res),
+            "memory_explanation": build_memory_explanation(
+            True,
+            recall_res,
+            preferred_channel=customer.preferred_channel,
+            failed_attempts=failed_attempts,
+        ),
         },
     }
 
@@ -229,7 +246,7 @@ async def compare_before_and_after_memory(
 async def reset_demo_customer_memory(
     customer_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("admin", "agent")),
 ):
     """Clear live Hindsight memories & non-seeded conversations for a clean demo reset."""
     cid = customer_id.upper()
@@ -249,11 +266,17 @@ async def reset_demo_customer_memory(
             items_affected=1 if res.success else 0,
         )
 
-    # Also remove non-seeded test conversations for this customer
-    db.query(Conversation).filter(
-        Conversation.customer_id == cid,
-        Conversation.is_demo_seeded == False,  # noqa: E712
-    ).delete()
+    # Also remove non-seeded test conversations for this customer via ORM cascade
+    convs_to_delete = (
+        db.query(Conversation)
+        .filter(
+            Conversation.customer_id == cid,
+            Conversation.is_demo_seeded == False,  # noqa: E712
+        )
+        .all()
+    )
+    for c in convs_to_delete:
+        db.delete(c)
     db.commit()
 
     return {

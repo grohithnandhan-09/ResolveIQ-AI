@@ -1,13 +1,13 @@
 """Admin management routes for users, AI/Hindsight config, and system diagnostics."""
 
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.core.security import require_roles
+from app.core.security import hash_password, require_roles
 from app.database import get_db
 from app.models.entities import Conversation, Customer, SystemSetting, Ticket, User
-from app.schemas.schemas import AdminConfigUpdate, UserOut, UserRoleUpdate
+from app.schemas.schemas import AdminConfigUpdate, AdminUserCreate, UserOut, UserRoleUpdate
 from app.services.hindsight_service import hindsight_service
 from app.services.llm_service import llm_service
 
@@ -22,6 +22,51 @@ async def list_users(
     return db.query(User).order_by(User.created_at.desc()).all()
 
 
+@router.post("/users", response_model=UserOut, status_code=status.HTTP_201_CREATED)
+async def create_user_by_admin(
+    payload: AdminUserCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("admin")),
+):
+    """Admin-only endpoint to create admin, support agent, or customer accounts."""
+    email = payload.email.lower().strip()
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An account with this email already exists.",
+        )
+
+    linked_customer_id = None
+    if payload.role == "customer":
+        count = db.query(Customer).count() + 1001
+        linked_customer_id = f"CUST{count}"
+        while db.query(Customer).filter(Customer.customer_id == linked_customer_id).first():
+            count += 1
+            linked_customer_id = f"CUST{count}"
+        db.add(
+            Customer(
+                customer_id=linked_customer_id,
+                name=payload.full_name.strip(),
+                email=email,
+                hindsight_bank_id=hindsight_service.bank_id_for_customer(linked_customer_id),
+                is_demo_seeded=False,
+            )
+        )
+
+    user = User(
+        full_name=payload.full_name.strip(),
+        email=email,
+        hashed_password=hash_password(payload.password),
+        role=payload.role,
+        customer_id=linked_customer_id,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
 @router.patch("/users/{user_id}", response_model=UserOut)
 async def update_user_role(
     user_id: int,
@@ -32,8 +77,39 @@ async def update_user_role(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
+
+    if user.id == current_user.id:
+        if payload.is_active is False:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot deactivate your own admin account.",
+            )
+        if payload.role is not None and payload.role != "admin":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="You cannot remove admin privileges from your own account.",
+            )
+
     if payload.role is not None:
         user.role = payload.role
+        # Ensure customer accounts always have a linked Customer record
+        if payload.role == "customer" and not user.customer_id:
+            count = db.query(Customer).count() + 1001
+            cid = f"CUST{count}"
+            while db.query(Customer).filter(Customer.customer_id == cid).first():
+                count += 1
+                cid = f"CUST{count}"
+            db.add(
+                Customer(
+                    customer_id=cid,
+                    name=user.full_name,
+                    email=user.email,
+                    hindsight_bank_id=hindsight_service.bank_id_for_customer(cid),
+                    is_demo_seeded=False,
+                )
+            )
+            user.customer_id = cid
+
     if payload.is_active is not None:
         user.is_active = payload.is_active
     db.commit()
@@ -44,7 +120,7 @@ async def update_user_role(
 @router.get("/config")
 async def get_admin_config(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "agent")),
+    current_user: User = Depends(require_roles("admin")),
 ):
     rows = {s.key: s.value for s in db.query(SystemSetting).all()}
     groq_key, groq_model = llm_service.get_credentials()
@@ -114,7 +190,7 @@ async def update_admin_config(
 
 @router.post("/test-connections")
 async def test_external_connections(
-    current_user: User = Depends(require_roles("admin", "agent")),
+    current_user: User = Depends(require_roles("admin")),
 ):
     hs = await hindsight_service.check_health()
     groq = await llm_service.check_health()

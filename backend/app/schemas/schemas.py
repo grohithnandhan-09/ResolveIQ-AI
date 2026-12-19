@@ -7,9 +7,19 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 # --- Auth ---
 class UserRegister(BaseModel):
+    """Public registration always creates a customer account."""
+
     full_name: str = Field(..., min_length=2, max_length=120)
     email: EmailStr
-    password: str = Field(..., min_length=6, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class AdminUserCreate(BaseModel):
+    """Admin-only user provisioning supporting explicit roles."""
+
+    full_name: str = Field(..., min_length=2, max_length=120)
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
     role: Literal["admin", "agent", "customer"] = "agent"
 
 
@@ -94,12 +104,31 @@ class CustomerOut(BaseModel):
 
 
 # --- Chat & Conversations ---
+class PublicChatMessage(BaseModel):
+    sender: Literal["customer", "ai"]
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class PublicChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    history: List[PublicChatMessage] = Field(default_factory=list, max_length=20)
+
+
+class PublicChatResponse(BaseModel):
+    reply: str
+    llm_status: str
+    llm_error: Optional[str] = None
+    model_used: str = ""
+    response_time_ms: int = 0
+    memory_mode: str = "guest_stateless"
+
+
 class ChatRequest(BaseModel):
-    customer_id: str = Field(..., min_length=2, max_length=50)
+    customer_id: Optional[str] = Field(None, min_length=2, max_length=50)
     conversation_uid: Optional[str] = None
     message: str = Field(..., min_length=1, max_length=4000)
     use_memory: bool = True
-    memory_budget: Literal["low", "mid", "high"] = "mid"
+    memory_budget: Optional[Literal["low", "mid", "high"]] = None
 
 
 class RetrievedMemoryOut(BaseModel):

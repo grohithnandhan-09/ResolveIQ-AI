@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
+from app.core.security import require_roles
 from app.database import get_db
 from app.models.entities import (
     Conversation,
@@ -20,11 +20,17 @@ from app.services.hindsight_service import hindsight_service
 router = APIRouter(prefix="/api/analytics", tags=["Analytics & Memory Intelligence"])
 
 
+def _to_utc_date(dt: datetime):
+    if dt.tzinfo is None:
+        return dt.date()
+    return dt.astimezone(timezone.utc).date()
+
+
 @router.get("/dashboard")
 async def get_dashboard_analytics(
     days: int = Query(30, ge=1, le=365),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("admin", "agent")),
 ):
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
 
@@ -60,9 +66,9 @@ async def get_dashboard_analytics(
     for offset in range(bucket_days - 1, -1, -1):
         day = (datetime.now(timezone.utc) - timedelta(days=offset)).date()
         day_str = day.strftime("%b %d")
-        t_count = sum(1 for t in all_tickets if t.created_at.date() == day)
-        r_count = sum(1 for t in resolved_tickets if t.updated_at.date() == day)
-        m_count = sum(1 for m in memory_logs if m.created_at.date() == day)
+        t_count = sum(1 for t in all_tickets if _to_utc_date(t.created_at) == day)
+        r_count = sum(1 for t in resolved_tickets if _to_utc_date(t.updated_at) == day)
+        m_count = sum(1 for m in memory_logs if _to_utc_date(m.created_at) == day)
         trend.append(
             {
                 "date": day_str,
@@ -124,7 +130,7 @@ async def get_dashboard_analytics(
 @router.get("/insights")
 async def get_memory_insights(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("admin", "agent")),
 ):
     """Memory Intelligence page data calculated strictly from real application & Hindsight records."""
     customers = db.query(Customer).all()

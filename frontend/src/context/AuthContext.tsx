@@ -1,20 +1,32 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { api, getToken, setToken } from '../services/api';
-import type { User, UserRole } from '../types';
+import { api, getToken, onUnauthorized, setToken } from '../services/api';
+import type { User } from '../types';
 
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<User>;
-  register: (fullName: string, email: string, password: string, role: UserRole) => Promise<User>;
+  register: (fullName: string, email: string, password: string) => Promise<User>;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+export function getDefaultHomeRoute(user: User | null): string {
+  if (!user) return '/';
+  return user.role === 'customer' ? '/app/chat' : '/app/dashboard';
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    onUnauthorized(() => {
+      setUser(null);
+    });
+    return () => onUnauthorized(null);
+  }, []);
 
   useEffect(() => {
     const token = getToken();
@@ -42,17 +54,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   };
 
-  const register = async (
-    full_name: string,
-    email: string,
-    password: string,
-    role: UserRole
-  ) => {
+  const register = async (full_name: string, email: string, password: string) => {
     const res = await api.post<{ access_token: string; user: User }>('/api/auth/register', {
       full_name,
       email,
       password,
-      role,
     });
     setToken(res.access_token);
     setUser(res.user);

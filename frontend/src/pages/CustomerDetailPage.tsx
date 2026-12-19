@@ -84,12 +84,15 @@ export default function CustomerDetailPage() {
             {customer.email} · {customer.company || 'Individual'} · {customer.plan_tier} Plan
           </p>
         </div>
-        <div className="flex gap-2">
-          <Link to="/app/chat" className="btn-primary text-xs">
+        <div className="flex flex-wrap gap-2">
+          <Link to={`/app/chat?customerId=${encodeURIComponent(customer.customer_id)}`} className="btn-primary text-xs">
             <MessageSquare className="w-4 h-4" /> Open Support Chat
           </Link>
-          <Link to="/app/memory" className="btn-secondary text-xs">
+          <Link to={`/app/memory?customerId=${encodeURIComponent(customer.customer_id)}`} className="btn-secondary text-xs">
             <Brain className="w-4 h-4" /> Memory Inspector
+          </Link>
+          <Link to={`/app/timeline?customerId=${encodeURIComponent(customer.customer_id)}`} className="btn-secondary text-xs">
+            Timeline
           </Link>
         </div>
       </div>

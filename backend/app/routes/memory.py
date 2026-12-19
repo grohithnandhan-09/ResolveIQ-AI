@@ -5,10 +5,15 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, require_customer_scope, require_roles
 from app.database import get_db
 from app.models.entities import Customer, MemoryActivityLog, User
-from app.schemas.schemas import MemoryRecallRequest, MemoryRetainRequest, MemoryUpdateRequest
+from app.schemas.schemas import (
+    MemoryActivityLogOut,
+    MemoryRecallRequest,
+    MemoryRetainRequest,
+    MemoryUpdateRequest,
+)
 from app.services.hindsight_service import hindsight_service
 from app.services.memory_service import log_memory_activity, recall_customer_context
 
@@ -18,6 +23,13 @@ router = APIRouter(prefix="/api/memory", tags=["Hindsight Memory"])
 @router.get("/status")
 async def hindsight_status(current_user: User = Depends(get_current_user)):
     health = await hindsight_service.check_health()
+    if current_user.role != "admin":
+        # Non-admins only receive non-sensitive availability state
+        return {
+            "configured": hindsight_service.is_configured(),
+            "status": health.status,
+            "success": health.success,
+        }
     base_url, api_key = hindsight_service.get_credentials()
     return {
         "configured": hindsight_service.is_configured(),
@@ -39,12 +51,10 @@ async def list_customer_memories(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    cid = customer_id.upper()
+    cid = require_customer_scope(current_user, customer_id)
     customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
-    if current_user.role == "customer" and current_user.customer_id != cid:
-        raise HTTPException(status_code=403, detail="Access denied.")
 
     res = await hindsight_service.list_memories(
         customer_id=cid,
@@ -69,7 +79,7 @@ async def list_customer_memories(
         "error": res.error,
         "total": (res.data or {}).get("total", len(res.raw_items)) if isinstance(res.data, dict) else len(res.raw_items),
         "memories": res.raw_items,
-        "activity_logs": logs,
+        "activity_logs": [MemoryActivityLogOut.model_validate(l) for l in logs],
     }
 
 
@@ -79,7 +89,7 @@ async def retain_memory(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "agent")),
 ):
-    cid = payload.customer_id.upper()
+    cid = payload.customer_id.strip().upper()
     customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
@@ -119,12 +129,10 @@ async def recall_memories(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    cid = payload.customer_id.upper()
+    cid = require_customer_scope(current_user, payload.customer_id)
     customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
-    if current_user.role == "customer" and current_user.customer_id != cid:
-        raise HTTPException(status_code=403, detail="Access denied.")
 
     res = await recall_customer_context(db=db, customer=customer, query=payload.query, budget=payload.budget)
     return {
@@ -144,7 +152,7 @@ async def reflect_customer_memories(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "agent")),
 ):
-    cid = customer_id.upper()
+    cid = customer_id.strip().upper()
     customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
@@ -171,10 +179,10 @@ async def update_memory_unit(
     memory_id: str,
     payload: MemoryUpdateRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "agent")),
+    current_user: User = Depends(get_current_user),
 ):
-    """Privacy Control: correct or invalidate an individual Hindsight memory unit."""
-    cid = customer_id.upper()
+    """Privacy Control: admins/agents can manage memories; customers can correct/invalidate their own."""
+    cid = require_customer_scope(current_user, customer_id)
     customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
@@ -211,10 +219,15 @@ async def update_memory_unit(
 async def clear_customer_memory_bank(
     customer_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(get_current_user),
 ):
-    """Privacy Control (Admin only): clear all memories from a customer's Hindsight bank."""
-    cid = customer_id.upper()
+    """Privacy Control: admins can clear any bank; customers can clear only their own bank."""
+    if current_user.role == "agent":
+        raise HTTPException(
+            status_code=403,
+            detail="Only administrators or the owning customer can clear a memory bank.",
+        )
+    cid = require_customer_scope(current_user, customer_id)
     customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")

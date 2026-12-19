@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Brain,
   Edit3,
@@ -43,8 +44,14 @@ interface MemoryInspectResponse {
 export default function MemoryInspectorPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
+  const [searchParams] = useSearchParams();
+  const isStaff = user?.role === 'admin' || user?.role === 'agent';
   const [customers, setCustomers] = useState<Customer[]>([]);
-  const [customerId, setCustomerId] = useState(user?.customer_id || 'CUST1001');
+  const [customerId, setCustomerId] = useState(
+    user?.role === 'customer'
+      ? user.customer_id || ''
+      : (searchParams.get('customerId') || 'CUST1001').toUpperCase()
+  );
   const [data, setData] = useState<MemoryInspectResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -73,6 +80,10 @@ export default function MemoryInspectorPage() {
   }, []);
 
   const loadMemories = async (cid: string) => {
+    if (!cid) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setRecallResults(null);
     setReflectionText(null);
@@ -194,15 +205,22 @@ export default function MemoryInspectorPage() {
     }
   };
 
-  const canWrite = user?.role === 'admin' || user?.role === 'agent';
+  const canWrite = isStaff;
+  const canEditPrivacy = isStaff || (user?.role === 'customer' && user.customer_id === customerId);
+  const canClearBank =
+    user?.role === 'admin' || (user?.role === 'customer' && user.customer_id === customerId);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Hindsight Memory Inspector</h1>
+          <h1 className="text-2xl font-bold tracking-tight">
+            {isStaff ? 'Hindsight Memory Inspector' : 'My Memory & Privacy Controls'}
+          </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Inspect, test recall/reflect, and manage customer privacy controls on real Hindsight banks.
+            {isStaff
+              ? 'Inspect, test recall/reflect, and manage customer privacy controls on real Hindsight banks.'
+              : 'Review what ResolveIQ AI remembers about you. You can correct, remove, or clear your own memories anytime.'}
           </p>
         </div>
 
@@ -223,12 +241,12 @@ export default function MemoryInspectorPage() {
           <button onClick={() => loadMemories(customerId)} className="btn-secondary">
             <RefreshCw className="w-4 h-4" /> Refresh
           </button>
-          {user?.role === 'admin' && (
+          {canClearBank && (
             <button
               onClick={() => setClearDialogOpen(true)}
               className="px-3.5 py-2.5 rounded-xl text-sm font-medium bg-rose-500/10 text-rose-500 border border-rose-500/20 hover:bg-rose-500/20"
             >
-              <Trash2 className="w-4 h-4 inline mr-1" /> Clear Bank
+              <Trash2 className="w-4 h-4 inline mr-1" /> {isStaff ? 'Clear Bank' : 'Clear My Memory'}
             </button>
           )}
         </div>
@@ -362,7 +380,7 @@ export default function MemoryInspectorPage() {
                         </span>
                         <span className="text-xs font-mono text-slate-400">{m.id}</span>
                       </div>
-                      {canWrite && (
+                      {canEditPrivacy && (
                         <div className="flex items-center gap-1.5">
                           <button
                             onClick={() => {

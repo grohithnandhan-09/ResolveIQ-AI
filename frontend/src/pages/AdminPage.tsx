@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, KeyRound, Save, Shield, Users } from 'lucide-react';
+import { Activity, KeyRound, Plus, Save, Shield, Users } from 'lucide-react';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import type { User, UserRole } from '../types';
 import { CardSkeleton, HindsightStatusBadge } from '../components/StatusBadges';
@@ -25,11 +26,19 @@ interface AdminConfig {
 }
 
 export default function AdminPage() {
+  const { user: currentUser } = useAuth();
   const { showToast } = useToast();
   const [config, setConfig] = useState<AdminConfig | null>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [testing, setTesting] = useState(false);
+  const [createUserOpen, setCreateUserOpen] = useState(false);
+  const [newUserForm, setNewUserForm] = useState({
+    full_name: '',
+    email: '',
+    password: '',
+    role: 'agent' as UserRole,
+  });
   const [testResult, setTestResult] = useState<{
     hindsight: { status: string; success: boolean; error?: string };
     groq: { status: string; success: boolean; model?: string; latency_ms?: number; error?: string };
@@ -112,6 +121,19 @@ export default function AdminPage() {
       await loadData();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.post('/api/admin/users', newUserForm);
+      showToast(`Created ${newUserForm.role} account for ${newUserForm.email}.`, 'success');
+      setCreateUserOpen(false);
+      setNewUserForm({ full_name: '', email: '', password: '', role: 'agent' });
+      await loadData();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to create user', 'error');
     }
   };
 
@@ -268,8 +290,13 @@ export default function AdminPage() {
 
       {/* User & RBAC Management */}
       <div className="card-surface p-6 space-y-4">
-        <div className="flex items-center gap-2 font-semibold text-base">
-          <Users className="w-4 h-4 text-violet-500" /> User &amp; Role Management
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-semibold text-base">
+            <Users className="w-4 h-4 text-violet-500" /> User &amp; Role Management
+          </div>
+          <button onClick={() => setCreateUserOpen(true)} className="btn-primary text-xs px-3 py-2">
+            <Plus className="w-3.5 h-3.5" /> Create User
+          </button>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -282,49 +309,121 @@ export default function AdminPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {users.map((u) => (
-                <tr key={u.id}>
-                  <td className="px-4 py-3">
-                    <div className="font-medium">{u.full_name}</div>
-                    <div className="text-xs text-slate-500 font-mono">{u.email}</div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <select
-                      value={u.role}
-                      onChange={(e) => handleRoleChange(u.id, e.target.value as UserRole)}
-                      className="input-field text-xs w-32 py-1.5"
-                    >
-                      <option value="admin">admin</option>
-                      <option value="agent">agent</option>
-                      <option value="customer">customer</option>
-                    </select>
-                  </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                        u.is_active
-                          ? 'bg-emerald-500/10 text-emerald-500'
-                          : 'bg-rose-500/10 text-rose-500'
-                      }`}
-                    >
-                      {u.is_active ? 'Active' : 'Disabled'}
-                    </span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <button
-                      onClick={() => handleToggleActive(u)}
-                      className="btn-secondary text-xs px-3 py-1.5"
-                    >
-                      <Shield className="w-3.5 h-3.5" />
-                      {u.is_active ? 'Disable' : 'Enable'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {users.map((u) => {
+                const isSelf = currentUser?.id === u.id;
+                return (
+                  <tr key={u.id}>
+                    <td className="px-4 py-3">
+                      <div className="font-medium">
+                        {u.full_name} {isSelf && <span className="text-[11px] text-blue-500">(You)</span>}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono">{u.email}</div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <select
+                        value={u.role}
+                        disabled={isSelf}
+                        onChange={(e) => handleRoleChange(u.id, e.target.value as UserRole)}
+                        className="input-field text-xs w-32 py-1.5 disabled:opacity-60"
+                      >
+                        <option value="admin">admin</option>
+                        <option value="agent">agent</option>
+                        <option value="customer">customer</option>
+                      </select>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                          u.is_active
+                            ? 'bg-emerald-500/10 text-emerald-500'
+                            : 'bg-rose-500/10 text-rose-500'
+                        }`}
+                      >
+                        {u.is_active ? 'Active' : 'Disabled'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        disabled={isSelf}
+                        onClick={() => handleToggleActive(u)}
+                        className="btn-secondary text-xs px-3 py-1.5"
+                      >
+                        <Shield className="w-3.5 h-3.5" />
+                        {u.is_active ? 'Disable' : 'Enable'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>
+
+      {createUserOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <form onSubmit={handleCreateUser} className="card-surface max-w-md w-full p-6 space-y-4">
+            <h3 className="text-lg font-semibold">Provision User Account</h3>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Full Name</label>
+              <input
+                required
+                minLength={2}
+                value={newUserForm.full_name}
+                onChange={(e) => setNewUserForm({ ...newUserForm, full_name: e.target.value })}
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Email</label>
+              <input
+                type="email"
+                required
+                value={newUserForm.email}
+                onChange={(e) => setNewUserForm({ ...newUserForm, email: e.target.value })}
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Temporary Password (min 8 chars)</label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={newUserForm.password}
+                onChange={(e) => setNewUserForm({ ...newUserForm, password: e.target.value })}
+                className="input-field"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-500 mb-1">Role</label>
+              <select
+                value={newUserForm.role}
+                onChange={(e) =>
+                  setNewUserForm({ ...newUserForm, role: e.target.value as UserRole })
+                }
+                className="input-field"
+              >
+                <option value="agent">Support Agent</option>
+                <option value="admin">Administrator</option>
+                <option value="customer">Customer</option>
+              </select>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCreateUserOpen(false)}
+                className="btn-secondary"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary">
+                Create Account
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

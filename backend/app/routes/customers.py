@@ -4,10 +4,10 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_customer_scope, require_roles
 from app.database import get_db
 from app.models.entities import Conversation, Customer, Feedback, MemoryActivityLog, Ticket, User
-from app.schemas.schemas import CustomerCreate, CustomerOut, CustomerUpdate
+from app.schemas.schemas import CustomerCreate, CustomerOut, CustomerUpdate, FeedbackOut, TicketOut
 from app.services.hindsight_service import hindsight_service
 from app.services.memory_service import get_smart_customer_context
 
@@ -21,8 +21,10 @@ async def list_customers(
     current_user: User = Depends(get_current_user),
 ):
     query = db.query(Customer)
-    if current_user.role == "customer" and current_user.customer_id:
-        query = query.filter(Customer.customer_id == current_user.customer_id)
+    if current_user.role == "customer":
+        if not current_user.customer_id:
+            return []
+        query = query.filter(Customer.customer_id == current_user.customer_id.upper())
     if search:
         term = f"%{search.strip()}%"
         query = query.filter(
@@ -38,7 +40,7 @@ async def list_customers(
 async def create_customer(
     payload: CustomerCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles("admin", "agent")),
 ):
     cid = (payload.customer_id or "").strip().upper()
     if not cid:
@@ -78,11 +80,10 @@ async def get_customer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    customer = db.query(Customer).filter(Customer.customer_id == customer_id.upper()).first()
+    cid = require_customer_scope(current_user, customer_id)
+    customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
-    if current_user.role == "customer" and current_user.customer_id != customer.customer_id:
-        raise HTTPException(status_code=403, detail="Access denied to other customer profiles.")
     return customer
 
 
@@ -93,13 +94,18 @@ async def update_customer(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    customer = db.query(Customer).filter(Customer.customer_id == customer_id.upper()).first()
+    cid = require_customer_scope(current_user, customer_id)
+    customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
-    if current_user.role == "customer" and current_user.customer_id != customer.customer_id:
-        raise HTTPException(status_code=403, detail="Access denied.")
 
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    update_data = payload.model_dump(exclude_unset=True)
+    # Customers can update their contact preference and technical environment only
+    if current_user.role == "customer":
+        allowed_customer_fields = {"preferred_channel", "technical_env", "phone"}
+        update_data = {k: v for k, v in update_data.items() if k in allowed_customer_fields}
+
+    for field, value in update_data.items():
         setattr(customer, field, value)
     db.commit()
     db.refresh(customer)
@@ -112,11 +118,10 @@ async def get_customer_full_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    customer = db.query(Customer).filter(Customer.customer_id == customer_id.upper()).first()
+    cid = require_customer_scope(current_user, customer_id)
+    customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
-    if current_user.role == "customer" and current_user.customer_id != customer.customer_id:
-        raise HTTPException(status_code=403, detail="Access denied.")
 
     tickets = (
         db.query(Ticket)
@@ -146,7 +151,7 @@ async def get_customer_full_profile(
     return {
         "customer": CustomerOut.model_validate(customer),
         "smart_context": smart_context,
-        "tickets": tickets,
+        "tickets": [TicketOut.model_validate(t) for t in tickets],
         "conversations": [
             {
                 "id": c.id,
@@ -160,7 +165,7 @@ async def get_customer_full_profile(
             }
             for c in conversations
         ],
-        "feedbacks": feedbacks,
+        "feedbacks": [FeedbackOut.model_validate(f) for f in feedbacks],
         "frequent_issues": [
             {"category": k, "count": v}
             for k, v in sorted(issue_freq.items(), key=lambda kv: kv[1], reverse=True)
@@ -180,11 +185,10 @@ async def get_customer_timeline(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    customer = db.query(Customer).filter(Customer.customer_id == customer_id.upper()).first()
+    cid = require_customer_scope(current_user, customer_id)
+    customer = db.query(Customer).filter(Customer.customer_id == cid).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found.")
-    if current_user.role == "customer" and current_user.customer_id != customer.customer_id:
-        raise HTTPException(status_code=403, detail="Access denied.")
 
     conversations = (
         db.query(Conversation)
