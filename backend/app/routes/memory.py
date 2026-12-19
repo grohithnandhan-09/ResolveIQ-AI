@@ -1,10 +1,12 @@
 """Hindsight Persistent Memory Inspector & Privacy Controls routes."""
 
+import time
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.core.security import get_current_user, require_customer_scope, require_roles
 from app.database import get_db
 from app.models.entities import Customer, MemoryActivityLog, User
@@ -14,27 +16,57 @@ from app.schemas.schemas import (
     MemoryRetainRequest,
     MemoryUpdateRequest,
 )
-from app.services.hindsight_service import hindsight_service
+from app.services.hindsight_service import HindsightOperationResult, hindsight_service
 from app.services.memory_service import log_memory_activity, recall_customer_context
 
 router = APIRouter(prefix="/api/memory", tags=["Hindsight Memory"])
 
+_status_cache: dict = {"checked_at": 0.0, "health": None, "config_key": None}
+
 
 @router.get("/status")
-async def hindsight_status(current_user: User = Depends(get_current_user)):
-    health = await hindsight_service.check_health()
+async def hindsight_status(
+    refresh: bool = Query(False),
+    current_user: User = Depends(get_current_user),
+):
+    settings = get_settings()
+    base_url, api_key = hindsight_service.get_credentials()
+    config_key = (base_url, api_key)
+    now = time.monotonic()
+    cache_ttl = max(0, settings.HINDSIGHT_STATUS_CACHE_SECONDS)
+    allow_refresh = refresh and current_user.role == "admin"
+
+    cached_health: Optional[HindsightOperationResult] = _status_cache.get("health")
+    cache_valid = (
+        not allow_refresh
+        and cached_health is not None
+        and _status_cache.get("config_key") == config_key
+        and (now - float(_status_cache.get("checked_at", 0.0))) < cache_ttl
+    )
+
+    if cache_valid and cached_health is not None:
+        health = cached_health
+        from_cache = True
+    else:
+        health = await hindsight_service.check_health()
+        _status_cache["checked_at"] = now
+        _status_cache["health"] = health
+        _status_cache["config_key"] = config_key
+        from_cache = False
+
     if current_user.role != "admin":
         # Non-admins only receive non-sensitive availability state
         return {
             "configured": hindsight_service.is_configured(),
             "status": health.status,
             "success": health.success,
+            "cached": from_cache,
         }
-    base_url, api_key = hindsight_service.get_credentials()
     return {
         "configured": hindsight_service.is_configured(),
         "status": health.status,
         "success": health.success,
+        "cached": from_cache,
         "base_url": base_url,
         "api_key_masked": (f"{api_key[:6]}...{api_key[-4:]}" if len(api_key) > 10 else ("configured" if api_key else "")),
         "version_info": health.data,

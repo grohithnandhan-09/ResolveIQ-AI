@@ -1,6 +1,8 @@
 """Memory orchestration service bridging Hindsight operations with database audit logs."""
 
+import re
 import uuid
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
@@ -240,6 +242,153 @@ async def get_smart_customer_context(
     }
 
 
+_ORDER_ID_RE = re.compile(r"(?:\bORD[-_ ]?\d{2,}\b|(?<!\w)#\d{4,}\b)", re.IGNORECASE)
+_HYPOTHETICAL_RE = re.compile(
+    r"^\s*(?:what if|if i|should i|would it|could it|suppose)\b",
+    re.IGNORECASE,
+)
+
+_CHANNEL_PATTERNS = [
+    (
+        "Email",
+        re.compile(
+            r"\b(?:"
+            r"prefer(?:s|red)?\s+(?:to\s+be\s+contacted\s+(?:by|via|through)\s+)?email"
+            r"|switch(?:ing)?\s+(?:from\s+\w+\s+)?to\s+email"
+            r"|change\s+(?:my\s+)?(?:contact\s+)?(?:preference|channel)\s+to\s+email"
+            r"|(?:contact|reach|update|notify|message)\s+me\s+(?:by|via|through|over)\s+email"
+            r"|email\s+me\s+instead"
+            r"|only\s+email"
+            r"|through\s+email"
+            r"|via\s+email"
+            r"|by\s+email"
+            r"|don'?t\s+call\s+me"
+            r"|stop\s+calling\s+me"
+            r"|no\s+phone\s+calls?"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Phone",
+        re.compile(
+            r"\b(?:"
+            r"prefer(?:s|red)?\s+(?:to\s+be\s+contacted\s+(?:by|via|through)\s+)?(?:phone|call(?:ing|s)?)"
+            r"|switch(?:ing)?\s+(?:from\s+\w+\s+)?to\s+(?:phone|calls?)"
+            r"|change\s+(?:my\s+)?(?:contact\s+)?(?:preference|channel)\s+to\s+phone"
+            r"|call\s+me\s+instead"
+            r"|(?:contact|reach|update|notify)\s+me\s+(?:by|via|through)\s+phone"
+            r"|please\s+call\s+me"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Chat",
+        re.compile(
+            r"\b(?:"
+            r"prefer(?:s|red)?\s+(?:live\s+)?chat"
+            r"|switch(?:ing)?\s+(?:from\s+\w+\s+)?to\s+(?:live\s+)?chat"
+            r"|change\s+(?:my\s+)?(?:contact\s+)?(?:preference|channel)\s+to\s+chat"
+            r"|message\s+me\s+here"
+            r"|live\s+chat\s+instead"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "SMS",
+        re.compile(
+            r"\b(?:"
+            r"prefer(?:s|red)?\s+(?:sms|text(?:ing)?(?:\s+messages?)?)"
+            r"|switch(?:ing)?\s+(?:from\s+\w+\s+)?to\s+(?:sms|text)"
+            r"|text\s+me\s+instead"
+            r"|(?:contact|reach|update|notify)\s+me\s+(?:by|via|through)\s+(?:sms|text)"
+            r")\b",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+_FAILED_ATTEMPT_RE = re.compile(
+    r"\b(?:"
+    r"did\s+not\s+(?:help|work|fix|resolve)"
+    r"|didn'?t\s+(?:help|work|fix|resolve)"
+    r"|not\s+(?:resolved|fixed|working)"
+    r"|still\s+(?:not\s+working|broken|failing|happening|having\s+(?:the\s+)?(?:same\s+)?(?:issue|problem)|crashes|crashing|delayed)"
+    r"|already\s+(?:tried|attempted|reinstalled|reset|restarted|cleared)"
+    r"|tried\s+reinstalling"
+    r"|tried\s+clearing\s+(?:the\s+)?cache"
+    r"|tried\s+restarting"
+    r"|previous\s+(?:solution|fix|step|suggestion)\s+(?:did\s+not|didn'?t|failed)"
+    r"|same\s+(?:issue|problem|error)"
+    r"|failed\s+to\s+(?:help|fix|resolve|work)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_COMPLAINT_RE = re.compile(
+    r"\b(?:order|delay(?:ed)?|late|missing|damaged|broken|bug|error|crash(?:es|ing)?|refund|charge(?:d)?|billing|invoice|issue|problem|complaint)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class CustomerSignals:
+    category: str = "interaction"
+    new_preferred_channel: Optional[str] = None
+    previous_preferred_channel: Optional[str] = None
+    preference_changed: bool = False
+    is_failed_attempt: bool = False
+    order_ids: List[str] = field(default_factory=list)
+
+
+def extract_customer_signals(text: str, current_channel: str = "") -> CustomerSignals:
+    """Extract structured support signals from natural language customer text."""
+    clean = (text or "").strip()
+    signals = CustomerSignals()
+    if not clean:
+        return signals
+
+    # Order IDs (deduplicated, uppercased)
+    found_orders = []
+    for match in _ORDER_ID_RE.findall(clean):
+        norm = match.upper().replace(" ", "").replace("_", "")
+        if norm not in found_orders:
+            found_orders.append(norm)
+    signals.order_ids = found_orders
+
+    # Communication preference detection (latest matching explicit instruction wins)
+    matched_channel: Optional[str] = None
+    last_pos = -1
+    for channel, pattern in _CHANNEL_PATTERNS:
+        for m in pattern.finditer(clean):
+            if m.start() >= last_pos:
+                last_pos = m.start()
+                matched_channel = channel
+
+    if matched_channel:
+        signals.new_preferred_channel = matched_channel
+        if current_channel and current_channel.lower() != matched_channel.lower():
+            signals.previous_preferred_channel = current_channel
+            signals.preference_changed = True
+        signals.category = "preference"
+        return signals
+
+    # Failed troubleshooting detection (ignore purely hypothetical questions)
+    is_hypothetical = bool(_HYPOTHETICAL_RE.search(clean)) and clean.endswith("?")
+    if not is_hypothetical and _FAILED_ATTEMPT_RE.search(clean):
+        signals.is_failed_attempt = True
+        signals.category = "failed_resolution"
+        return signals
+
+    if signals.order_ids or _COMPLAINT_RE.search(clean):
+        signals.category = "complaint"
+        return signals
+
+    return signals
+
+
 _FAILED_KEYWORDS = (
     "did not help",
     "didn't help",
@@ -272,6 +421,9 @@ def extract_failed_attempts(
             continue
         low = text.lower()
         tags = [str(t).lower() for t in (mem.get("tags") or [])]
+        # Skip hypothetical question records so we never claim a solution failed falsely
+        if _HYPOTHETICAL_RE.search(text) and "?" in text:
+            continue
         if (
             any(kw in low for kw in _FAILED_KEYWORDS)
             or "failed_resolution" in tags

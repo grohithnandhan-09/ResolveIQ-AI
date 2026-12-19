@@ -1,7 +1,8 @@
-"""Dashboard analytics and Memory Intelligence insights computed strictly from real DB & Hindsight data."""
+"""Dashboard analytics and Memory Intelligence insights computed via SQL aggregation."""
 
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.security import require_roles
@@ -32,59 +33,164 @@ async def get_dashboard_analytics(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "agent")),
 ):
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    bucket_days = min(days, 14)
+    trend_cutoff = now - timedelta(days=bucket_days)
 
-    customers = db.query(Customer).all()
-    tickets = db.query(Ticket).filter(Ticket.created_at >= cutoff).all()
-    all_tickets = db.query(Ticket).all()
-    messages = db.query(Message).filter(Message.sender == "ai", Message.created_at >= cutoff).all()
-    feedbacks = db.query(Feedback).filter(Feedback.created_at >= cutoff).all()
-    memory_logs = db.query(MemoryActivityLog).filter(MemoryActivityLog.created_at >= cutoff).all()
-    conversations = db.query(Conversation).order_by(Conversation.updated_at.desc()).limit(8).all()
+    # SQL-level KPI aggregations (avoid loading full tables into Python memory)
+    total_customers = db.query(func.count(Customer.id)).scalar() or 0
+    live_customers = (
+        db.query(func.count(Customer.id))
+        .filter(Customer.is_demo_seeded == False)  # noqa: E712
+        .scalar()
+        or 0
+    )
 
-    open_tickets = [t for t in all_tickets if t.status != "Resolved"]
-    resolved_tickets = [t for t in all_tickets if t.status == "Resolved"]
+    total_tickets = db.query(func.count(Ticket.id)).scalar() or 0
+    live_tickets = (
+        db.query(func.count(Ticket.id))
+        .filter(Ticket.is_demo_seeded == False)  # noqa: E712
+        .scalar()
+        or 0
+    )
+    resolved_tickets = (
+        db.query(func.count(Ticket.id)).filter(Ticket.status == "Resolved").scalar() or 0
+    )
+    open_tickets = total_tickets - resolved_tickets
 
-    latencies = [m.response_time_ms for m in messages if m.response_time_ms > 0]
-    avg_response_ms = round(sum(latencies) / len(latencies)) if latencies else 0
+    total_conversations = db.query(func.count(Conversation.id)).scalar() or 0
+    escalated_conversations = (
+        db.query(func.count(Conversation.id))
+        .filter(Conversation.escalated_to_human == True)  # noqa: E712
+        .scalar()
+        or 0
+    )
 
-    positive_fb = [f for f in feedbacks if f.feedback_type in ("helpful", "issue_resolved")]
-    csat_pct = round((len(positive_fb) / len(feedbacks)) * 100, 1) if feedbacks else 0.0
+    avg_latency_raw = (
+        db.query(func.avg(Message.response_time_ms))
+        .filter(
+            Message.sender == "ai",
+            Message.response_time_ms > 0,
+            Message.created_at >= cutoff,
+        )
+        .scalar()
+    )
+    avg_response_ms = round(float(avg_latency_raw)) if avg_latency_raw else 0
 
-    # Issue frequency
-    issue_counts = {}
-    for t in tickets:
-        issue_counts[t.issue_category] = issue_counts.get(t.issue_category, 0) + 1
-    frequent_issues = [
-        {"category": k, "count": v}
-        for k, v in sorted(issue_counts.items(), key=lambda x: x[1], reverse=True)
+    feedback_total = (
+        db.query(func.count(Feedback.id))
+        .filter(Feedback.created_at >= cutoff)
+        .scalar()
+        or 0
+    )
+    positive_fb = (
+        db.query(func.count(Feedback.id))
+        .filter(
+            Feedback.created_at >= cutoff,
+            Feedback.feedback_type.in_(["helpful", "issue_resolved"]),
+        )
+        .scalar()
+        or 0
+    )
+    csat_pct = round((positive_fb / feedback_total) * 100, 1) if feedback_total else 0.0
+
+    ai_memory_operations = (
+        db.query(func.count(MemoryActivityLog.id))
+        .filter(MemoryActivityLog.created_at >= cutoff)
+        .scalar()
+        or 0
+    )
+    live_memory_ops = (
+        db.query(func.count(MemoryActivityLog.id))
+        .filter(
+            MemoryActivityLog.created_at >= cutoff,
+            MemoryActivityLog.is_demo_seeded == False,  # noqa: E712
+            MemoryActivityLog.status == "success",
+        )
+        .scalar()
+        or 0
+    )
+
+    # SQL GROUP BY issue category and ticket status
+    frequent_rows = (
+        db.query(Ticket.issue_category, func.count(Ticket.id))
+        .filter(Ticket.created_at >= cutoff)
+        .group_by(Ticket.issue_category)
+        .order_by(func.count(Ticket.id).desc())
+        .limit(10)
+        .all()
+    )
+    frequent_issues = [{"category": cat, "count": count} for cat, count in frequent_rows]
+
+    status_rows = (
+        db.query(Ticket.status, func.count(Ticket.id))
+        .group_by(Ticket.status)
+        .all()
+    )
+    status_map = dict(status_rows)
+    ticket_status_breakdown = [
+        {"status": s, "count": status_map.get(s, 0)}
+        for s in ["Open", "In Progress", "Waiting for Customer", "Resolved"]
     ]
 
-    # Daily ticket & memory trend over last 7/14/30 buckets
-    bucket_days = min(days, 14)
+    # Bounded timestamp-only queries for daily trend buckets (last <=14 days)
+    ticket_created_rows = (
+        db.query(Ticket.created_at)
+        .filter(Ticket.created_at >= trend_cutoff)
+        .all()
+    )
+    ticket_resolved_rows = (
+        db.query(Ticket.updated_at)
+        .filter(Ticket.status == "Resolved", Ticket.updated_at >= trend_cutoff)
+        .all()
+    )
+    mem_created_rows = (
+        db.query(MemoryActivityLog.created_at)
+        .filter(MemoryActivityLog.created_at >= trend_cutoff)
+        .all()
+    )
+
+    t_by_day: dict = {}
+    for (dt,) in ticket_created_rows:
+        d = _to_utc_date(dt)
+        t_by_day[d] = t_by_day.get(d, 0) + 1
+    r_by_day: dict = {}
+    for (dt,) in ticket_resolved_rows:
+        d = _to_utc_date(dt)
+        r_by_day[d] = r_by_day.get(d, 0) + 1
+    m_by_day: dict = {}
+    for (dt,) in mem_created_rows:
+        d = _to_utc_date(dt)
+        m_by_day[d] = m_by_day.get(d, 0) + 1
+
     trend = []
     for offset in range(bucket_days - 1, -1, -1):
-        day = (datetime.now(timezone.utc) - timedelta(days=offset)).date()
-        day_str = day.strftime("%b %d")
-        t_count = sum(1 for t in all_tickets if _to_utc_date(t.created_at) == day)
-        r_count = sum(1 for t in resolved_tickets if _to_utc_date(t.updated_at) == day)
-        m_count = sum(1 for m in memory_logs if _to_utc_date(m.created_at) == day)
+        day = (now - timedelta(days=offset)).date()
         trend.append(
             {
-                "date": day_str,
-                "tickets": t_count,
-                "resolved": r_count,
-                "memory_ops": m_count,
+                "date": day.strftime("%b %d"),
+                "tickets": t_by_day.get(day, 0),
+                "resolved": r_by_day.get(day, 0),
+                "memory_ops": m_by_day.get(day, 0),
             }
         )
 
-    live_customers = sum(1 for c in customers if not c.is_demo_seeded)
-    live_tickets = sum(1 for t in all_tickets if not t.is_demo_seeded)
-    live_memory_ops = sum(1 for m in memory_logs if not m.is_demo_seeded and m.status == "success")
-
+    # Recent interactions (limit 8)
+    conversations = (
+        db.query(Conversation)
+        .order_by(Conversation.updated_at.desc())
+        .limit(8)
+        .all()
+    )
     recent_interactions = []
     for conv in conversations:
-        last_msg = conv.messages[-1] if conv.messages else None
+        last_msg = (
+            db.query(Message.content)
+            .filter(Message.conversation_id == conv.id)
+            .order_by(Message.created_at.desc())
+            .first()
+        )
         recent_interactions.append(
             {
                 "conversation_uid": conv.conversation_uid,
@@ -93,7 +199,7 @@ async def get_dashboard_analytics(
                 "status": conv.status,
                 "escalated": conv.escalated_to_human,
                 "is_demo_seeded": conv.is_demo_seeded,
-                "last_message": last_msg.content[:120] if last_msg else "",
+                "last_message": (last_msg[0][:120] if last_msg and last_msg[0] else ""),
                 "updated_at": conv.updated_at.isoformat(),
             }
         )
@@ -101,26 +207,25 @@ async def get_dashboard_analytics(
     return {
         "window_days": days,
         "kpis": {
-            "total_customers": len(customers),
+            "total_customers": total_customers,
             "live_customers": live_customers,
-            "demo_seeded_customers": len(customers) - live_customers,
-            "total_tickets": len(all_tickets),
+            "demo_seeded_customers": total_customers - live_customers,
+            "total_conversations": total_conversations,
+            "escalated_conversations": escalated_conversations,
+            "total_tickets": total_tickets,
             "live_tickets": live_tickets,
-            "open_tickets": len(open_tickets),
-            "resolved_tickets": len(resolved_tickets),
+            "open_tickets": open_tickets,
+            "resolved_tickets": resolved_tickets,
             "avg_response_time_ms": avg_response_ms,
             "csat_percentage": csat_pct,
-            "feedback_total": len(feedbacks),
-            "ai_memory_operations": len(memory_logs),
+            "feedback_total": feedback_total,
+            "ai_memory_operations": ai_memory_operations,
             "live_successful_memory_ops": live_memory_ops,
         },
         "charts": {
             "activity_trend": trend,
             "frequent_issues": frequent_issues,
-            "ticket_status_breakdown": [
-                {"status": s, "count": sum(1 for t in all_tickets if t.status == s)}
-                for s in ["Open", "In Progress", "Waiting for Customer", "Resolved"]
-            ],
+            "ticket_status_breakdown": ticket_status_breakdown,
         },
         "recent_interactions": recent_interactions,
         "hindsight_configured": hindsight_service.is_configured(),
@@ -132,22 +237,95 @@ async def get_memory_insights(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("admin", "agent")),
 ):
-    """Memory Intelligence page data calculated strictly from real application & Hindsight records."""
-    customers = db.query(Customer).all()
-    logs = db.query(MemoryActivityLog).order_by(MemoryActivityLog.created_at.desc()).all()
-    tickets = db.query(Ticket).all()
-    feedbacks = db.query(Feedback).all()
+    """Memory Intelligence page data calculated via SQL aggregation & live Hindsight counts."""
+    total_logged_ops = db.query(func.count(MemoryActivityLog.id)).scalar() or 0
+    successful_ops = (
+        db.query(func.count(MemoryActivityLog.id))
+        .filter(MemoryActivityLog.status == "success")
+        .scalar()
+        or 0
+    )
+    failed_ops = (
+        db.query(func.count(MemoryActivityLog.id))
+        .filter(MemoryActivityLog.status == "failed")
+        .scalar()
+        or 0
+    )
+    op_rows = (
+        db.query(MemoryActivityLog.operation, func.count(MemoryActivityLog.id))
+        .group_by(MemoryActivityLog.operation)
+        .all()
+    )
+    operation_breakdown = [{"operation": op, "count": count} for op, count in op_rows]
 
-    # Query real Hindsight memory counts for each customer if Hindsight is configured
+    recent_logs = (
+        db.query(MemoryActivityLog)
+        .order_by(MemoryActivityLog.created_at.desc())
+        .limit(20)
+        .all()
+    )
+
+    pref_customers = (
+        db.query(Customer)
+        .filter(Customer.preferred_channel != "")
+        .order_by(Customer.updated_at.desc())
+        .limit(50)
+        .all()
+    )
+    preferences_discovered = [
+        {
+            "customer_id": c.customer_id,
+            "customer_name": c.name,
+            "preferred_channel": c.preferred_channel,
+            "technical_env": c.technical_env,
+        }
+        for c in pref_customers
+    ]
+
+    issue_rows = (
+        db.query(Ticket.issue_category, func.count(Ticket.id))
+        .group_by(Ticket.issue_category)
+        .order_by(func.count(Ticket.id).desc())
+        .limit(10)
+        .all()
+    )
+    recurring_issues = [{"category": k, "count": v} for k, v in issue_rows]
+
+    successful_fb = (
+        db.query(Feedback)
+        .filter(Feedback.feedback_type.in_(["helpful", "issue_resolved"]))
+        .order_by(Feedback.created_at.desc())
+        .limit(20)
+        .all()
+    )
+    failed_fb = (
+        db.query(Feedback)
+        .filter(Feedback.feedback_type.in_(["not_helpful", "issue_not_resolved"]))
+        .order_by(Feedback.created_at.desc())
+        .limit(20)
+        .all()
+    )
+
+    # Query real Hindsight memory counts for up to 20 most active customers
     hindsight_bank_counts = []
     total_hindsight_records = 0
     hindsight_connected = False
     if hindsight_service.is_configured():
-        for cust in customers:
+        sample_customers = (
+            db.query(Customer)
+            .order_by(Customer.updated_at.desc())
+            .limit(20)
+            .all()
+        )
+        for cust in sample_customers:
             res = await hindsight_service.list_memories(cust.customer_id, limit=100)
             if res.success:
                 hindsight_connected = True
-                count = (res.data or {}).get("total", len(res.raw_items)) if isinstance(res.data, dict) else len(res.raw_items)
+                count = (
+                    (res.data or {}).get("total", len(res.raw_items))
+                    if isinstance(res.data, dict)
+                    else len(res.raw_items)
+                )
                 total_hindsight_records += count
                 hindsight_bank_counts.append(
                     {
@@ -158,61 +336,15 @@ async def get_memory_insights(
                     }
                 )
 
-    preferences_discovered = [
-        {
-            "customer_id": c.customer_id,
-            "customer_name": c.name,
-            "preferred_channel": c.preferred_channel,
-            "technical_env": c.technical_env,
-        }
-        for c in customers
-        if c.preferred_channel
-    ]
-
-    issue_map = {}
-    for t in tickets:
-        issue_map[t.issue_category] = issue_map.get(t.issue_category, 0) + 1
-    recurring_issues = [
-        {"category": k, "count": v}
-        for k, v in sorted(issue_map.items(), key=lambda x: x[1], reverse=True)
-    ]
-
-    successful_resolutions = [
-        {
-            "customer_id": f.customer_id,
-            "type": f.feedback_type,
-            "note": f.comment,
-            "created_at": f.created_at.isoformat(),
-        }
-        for f in feedbacks
-        if f.feedback_type in ("helpful", "issue_resolved")
-    ]
-    failed_patterns = [
-        {
-            "customer_id": f.customer_id,
-            "type": f.feedback_type,
-            "note": f.comment,
-            "created_at": f.created_at.isoformat(),
-        }
-        for f in feedbacks
-        if f.feedback_type in ("not_helpful", "issue_not_resolved")
-    ]
-
-    op_breakdown = {}
-    for log in logs:
-        op_breakdown[log.operation] = op_breakdown.get(log.operation, 0) + 1
-
     return {
         "hindsight_connected": hindsight_connected,
         "hindsight_configured": hindsight_service.is_configured(),
         "total_hindsight_records": total_hindsight_records if hindsight_connected else None,
         "hindsight_bank_counts": hindsight_bank_counts,
-        "total_logged_operations": len(logs),
-        "successful_operations": sum(1 for l in logs if l.status == "success"),
-        "failed_operations": sum(1 for l in logs if l.status == "failed"),
-        "operation_breakdown": [
-            {"operation": k, "count": v} for k, v in op_breakdown.items()
-        ],
+        "total_logged_operations": total_logged_ops,
+        "successful_operations": successful_ops,
+        "failed_operations": failed_ops,
+        "operation_breakdown": operation_breakdown,
         "recent_memory_updates": [
             {
                 "id": l.id,
@@ -223,12 +355,28 @@ async def get_memory_insights(
                 "category": l.category,
                 "created_at": l.created_at.isoformat(),
             }
-            for l in logs[:20]
+            for l in recent_logs
         ],
         "recurring_issues": recurring_issues,
         "preferences_discovered": preferences_discovered,
-        "successful_resolutions": successful_resolutions,
-        "failed_resolution_patterns": failed_patterns,
+        "successful_resolutions": [
+            {
+                "customer_id": f.customer_id,
+                "type": f.feedback_type,
+                "note": f.comment,
+                "created_at": f.created_at.isoformat(),
+            }
+            for f in successful_fb
+        ],
+        "failed_resolution_patterns": [
+            {
+                "customer_id": f.customer_id,
+                "type": f.feedback_type,
+                "note": f.comment,
+                "created_at": f.created_at.isoformat(),
+            }
+            for f in failed_fb
+        ],
         "learning_note": (
             "ResolveIQ AI improves future responses through Hindsight persistent memory retention, "
             "TEMPR retrieval, and feedback-aware context injection—never by claiming LLM weight retraining."
