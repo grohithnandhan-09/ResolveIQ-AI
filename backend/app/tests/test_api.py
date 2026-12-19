@@ -42,6 +42,121 @@ def test_health_check_and_security_headers(client: TestClient):
     assert res.json()["status"] == "ok"
     assert res.headers.get("x-content-type-options") == "nosniff"
     assert res.headers.get("x-frame-options") == "DENY"
+    # Health includes database status check
+    assert res.json()["database"] == "ok"
+
+
+def test_agent_cannot_delete_customer_conversation(client: TestClient):
+    agent_hdr = _auth_header(client, "agent@resolveiq.ai", "Agent@123")
+    admin_hdr = _auth_header(client, "admin@resolveiq.ai", "Admin@123")
+    alex_hdr = _auth_header(client, "alex@customer.demo", "Customer@123")
+
+    # Create a fresh conversation as Alex
+    created = client.post(
+        "/api/chat/send",
+        headers=alex_hdr,
+        json={"message": "Testing delete permissions on ORD999."},
+    )
+    assert created.status_code == 200
+    uid = created.json()["conversation_uid"]
+
+    # Agent CANNOT delete customer conversation
+    del_agent = client.delete(f"/api/chat/conversations/{uid}", headers=agent_hdr)
+    assert del_agent.status_code == 403
+
+    # Admin CAN delete it
+    del_admin = client.delete(f"/api/chat/conversations/{uid}", headers=admin_hdr)
+    assert del_admin.status_code == 200
+    assert del_admin.json()["deleted"] is True
+
+
+def test_memory_signal_extraction_and_preference_change():
+    from app.services.memory_service import extract_customer_signals
+
+    # Natural language preference switch from Phone -> Email
+    s1 = extract_customer_signals(
+        "Please don't call me anymore, switch from phone to email instead.",
+        current_channel="Phone",
+    )
+    assert s1.new_preferred_channel == "Email"
+    assert s1.preference_changed is True
+    assert s1.previous_preferred_channel == "Phone"
+
+    # Order ID extraction
+    s2 = extract_customer_signals("Can you check ORD101 and #45892?")
+    assert "ORD101" in s2.order_ids
+    assert "#45892" in s2.order_ids
+    assert s2.category == "complaint"
+
+    # Hypothetical question must NOT be flagged as failed troubleshooting
+    s3 = extract_customer_signals("What if reinstalling doesn't work?")
+    assert s3.is_failed_attempt is False
+
+    # Actual failed attempt IS flagged
+    s4 = extract_customer_signals("I already tried reinstalling the app and it didn't work.")
+    assert s4.is_failed_attempt is True
+    assert s4.category == "failed_resolution"
+
+
+def test_production_seed_and_jwt_validation():
+    from app.config import Settings
+
+    prod_bad_jwt = Settings(APP_ENV="production", JWT_SECRET_KEY="short")
+    with pytest.raises(RuntimeError, match="JWT_SECRET_KEY"):
+        prod_bad_jwt.validate_production_security()
+
+    prod_weak_seed = Settings(
+        APP_ENV="production",
+        JWT_SECRET_KEY="a" * 40,
+        ALLOW_DEMO_SEED=True,
+        SEED_ADMIN_PASSWORD="Admin@123",
+        SEED_AGENT_PASSWORD="StrongAgentPassword!1",
+        SEED_CUSTOMER_PASSWORD="StrongCustPassword!1",
+    )
+    with pytest.raises(RuntimeError, match="SEED_ADMIN_PASSWORD"):
+        prod_weak_seed.validate_production_security()
+
+    # URL normalization for Render postgres:// URLs
+    pg = Settings(DATABASE_URL="postgres://user:pass@host:5432/db")
+    assert pg.normalized_database_url == "postgresql+psycopg://user:pass@host:5432/db"
+
+
+def test_memory_status_endpoint_uses_ttl_cache(client: TestClient):
+    admin_hdr = _auth_header(client, "admin@resolveiq.ai", "Admin@123")
+    from app.routes import memory as memory_route
+
+    memory_route._status_cache.update({"checked_at": 0.0, "health": None, "config_key": None})
+    r1 = client.get("/api/memory/status", headers=admin_hdr)
+    assert r1.status_code == 200
+    assert r1.json()["cached"] is False
+
+    r2 = client.get("/api/memory/status", headers=admin_hdr)
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is True
+
+    # Admin can explicitly force refresh
+    r3 = client.get("/api/memory/status?refresh=true", headers=admin_hdr)
+    assert r3.status_code == 200
+    assert r3.json()["cached"] is False
+
+
+def test_public_chat_never_exposes_raw_provider_errors(client: TestClient):
+    with patch(
+        "app.routes.chat.llm_service.generate_public_support_reply",
+        return_value=LLMResult(
+            status="error",
+            success=False,
+            model="openai/gpt-oss-120b",
+            error="Secret provider stack trace or quota detail",
+        ),
+    ):
+        res = client.post(
+            "/api/chat/public",
+            json={"message": "Hello", "history": []},
+        )
+        assert res.status_code == 200
+        assert res.json()["llm_error"] is None
+        assert "Secret provider" not in res.json()["reply"]
 
 
 def test_public_guest_chat_unauthenticated(client: TestClient):

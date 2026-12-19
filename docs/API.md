@@ -3,7 +3,7 @@
 Interactive Swagger documentation is automatically served by FastAPI at `/docs` and ReDoc at `/redoc`.
 
 ## Health
-- `GET /api/health` — Backend liveness check.
+- `GET /api/health` — Backend liveness and database connectivity check (`200 ok` / `503 degraded`).
 
 ## Authentication (`/api/auth`)
 - `POST /api/auth/register` — Public registration (creates a `customer` account only with an isolated Hindsight bank).
@@ -22,13 +22,13 @@ Interactive Swagger documentation is automatically served by FastAPI at `/docs` 
 - `POST /api/chat/public` — Stateless guest customer support chat (no private data or Hindsight memory access).
 - `GET /api/chat/conversations` — List conversations (filterable by `?customer_id=`, `?escalated_only=`). Customers see only their own.
 - `GET /api/chat/conversations/{conversation_uid}` — Get conversation with messages (ownership enforced).
-- `DELETE /api/chat/conversations/{conversation_uid}` — Delete conversation thread (ownership enforced).
+- `DELETE /api/chat/conversations/{conversation_uid}` — Delete conversation thread (owning customer or `admin` only; `agent` receives `403`).
 - `POST /api/chat/conversations/{conversation_uid}/escalate` — Escalate thread and create/update a real support ticket (ownership enforced).
 - `POST /api/chat/conversations/{conversation_uid}/agent-reply` — Human specialist reply in a customer thread (`admin`/`agent`).
 - `POST /api/chat/send` — Recall Hindsight context -> Generate Groq reply -> Retain interaction.
 
 ## Hindsight Memory (`/api/memory`)
-- `GET /api/memory/status` — Check live Hindsight connectivity (masked key).
+- `GET /api/memory/status` — Check cached Hindsight connectivity (60s TTL; `?refresh=true` for `admin`; secrets masked for `admin` only).
 - `GET /api/memory/{customer_id}` — List stored Hindsight memories and operation logs.
 - `POST /api/memory/retain` — Manually retain a structured memory unit (`admin`/`agent`).
 - `POST /api/memory/recall` — Run TEMPR recall query.

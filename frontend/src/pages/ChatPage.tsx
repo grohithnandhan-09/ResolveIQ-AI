@@ -14,7 +14,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { AI_TIMEOUT_MS, api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import type { ChatResponse, Conversation, Customer, Message, RetrievedMemory } from '../types';
@@ -66,7 +66,9 @@ export default function ChatPage() {
   const [agentReplyMode, setAgentReplyMode] = useState(false);
   const [useMemory, setUseMemory] = useState(true);
   const [sending, setSending] = useState(false);
+  const [slowSendNotice, setSlowSendNotice] = useState(false);
   const [loadingConv, setLoadingConv] = useState(false);
+  const [retainWarning, setRetainWarning] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [escalateOpen, setEscalateOpen] = useState(false);
   const [escalateReason, setEscalateReason] = useState(
@@ -162,27 +164,52 @@ export default function ChatPage() {
     if (!clean || sending || !selectedCustomerId) return;
 
     setSending(true);
+    setSlowSendNotice(false);
+    setRetainWarning(null);
     setInput('');
+    const slowTimer = setTimeout(() => setSlowSendNotice(true), 5000);
     try {
       if (isStaff && agentReplyMode && activeConv) {
         const agentMsg = await api.post<Message>(
           `/api/chat/conversations/${encodeURIComponent(activeConv.conversation_uid)}/agent-reply`,
-          { message: clean }
+          { message: clean },
+          { timeoutMs: AI_TIMEOUT_MS }
         );
         setMessages((prev) => [...prev, agentMsg]);
-        showToast('Human agent reply sent and retained in memory.', 'success');
+        showToast(
+          agentMsg.retained_to_hindsight
+            ? 'Human agent reply sent and retained in memory.'
+            : 'Human agent reply sent (memory sync unavailable).',
+          'success'
+        );
       } else {
-        const res = await api.post<ChatResponse>('/api/chat/send', {
-          customer_id: selectedCustomerId,
-          conversation_uid: activeConv?.conversation_uid || null,
-          message: clean,
-          use_memory: isStaff ? useMemory : true,
-        });
+        const res = await api.post<ChatResponse>(
+          '/api/chat/send',
+          {
+            customer_id: selectedCustomerId,
+            conversation_uid: activeConv?.conversation_uid || null,
+            message: clean,
+            use_memory: isStaff ? useMemory : true,
+          },
+          { timeoutMs: AI_TIMEOUT_MS }
+        );
 
         setMessages((prev) => [...prev, res.customer_message, res.ai_message]);
         setLatestMemories(res.retrieved_memories || []);
         setLatestExplanation(res.ai_message.memory_explanation || '');
         setHindsightStatus(res.hindsight_recall_status);
+
+        if (
+          (isStaff ? useMemory : true) &&
+          res.llm_status === 'connected' &&
+          res.hindsight_retain_status !== 'connected' &&
+          res.hindsight_retain_status !== 'disabled' &&
+          res.hindsight_retain_status !== 'skipped'
+        ) {
+          setRetainWarning(
+            'This reply was saved to your chat history, but long-term memory sync is currently unavailable.'
+          );
+        }
 
         if (!activeConv || activeConv.conversation_uid !== res.conversation_uid || res.escalated_to_human) {
           const refreshed = await api.get<Conversation[]>(
@@ -208,6 +235,8 @@ export default function ChatPage() {
       setInput(clean);
       showToast(err instanceof Error ? err.message : 'Failed to send message', 'error');
     } finally {
+      clearTimeout(slowTimer);
+      setSlowSendNotice(false);
       setSending(false);
     }
   };
@@ -488,7 +517,7 @@ export default function ChatPage() {
                   <UserCheck className="w-3.5 h-3.5" /> Handoff
                 </button>
               )}
-              {activeConv && (
+              {activeConv && user?.role !== 'agent' && (
                 <button
                   onClick={() => setConfirmClearOpen(true)}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10"
@@ -618,8 +647,16 @@ export default function ChatPage() {
                   </span>
                   {agentReplyMode
                     ? 'Sending human agent reply...'
-                    : 'Recalling your history & generating response...'}
+                    : slowSendNotice
+                      ? 'Still working — server may be waking up from inactivity...'
+                      : 'Recalling your history & generating response...'}
                 </div>
+              </div>
+            )}
+            {retainWarning && (
+              <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>{retainWarning}</span>
               </div>
             )}
             <div ref={endRef} />

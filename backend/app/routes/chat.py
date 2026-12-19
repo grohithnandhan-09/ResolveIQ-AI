@@ -1,11 +1,13 @@
 """AI Customer Support Chat, Public Guest Chat, Human Escalation, and Conversation History routes."""
 
+import logging
 import uuid
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.limiter import limiter
 from app.core.security import get_current_user, require_customer_scope, require_roles
 from app.database import get_db
 from app.models.entities import Conversation, Customer, Message, SystemSetting, Ticket, User
@@ -22,6 +24,7 @@ from app.services.hindsight_service import HindsightOperationResult, hindsight_s
 from app.services.llm_service import llm_service
 from app.services.memory_service import (
     build_memory_explanation,
+    extract_customer_signals,
     extract_failed_attempts,
     get_smart_customer_context,
     log_memory_activity,
@@ -30,6 +33,7 @@ from app.services.memory_service import (
 )
 from app.services.ticket_service import generate_ticket_id
 
+logger = logging.getLogger("resolveiq.chat")
 router = APIRouter(prefix="/api/chat", tags=["AI Support Chat"])
 
 
@@ -37,59 +41,12 @@ class AgentReplyRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
 
 
-def _detect_and_sync_preference(db: Session, customer: Customer, text: str) -> str:
-    lower = text.lower()
-    email_phrases = (
-        "prefer email",
-        "through email",
-        "via email",
-        "by email",
-        "contact me by email",
-        "email instead of",
-        "only email",
-    )
-    phone_phrases = (
-        "prefer phone",
-        "call me",
-        "via phone",
-        "by phone",
-        "phone instead of",
-    )
-    chat_phrases = ("prefer chat", "via chat", "message me here", "live chat instead")
-    failed_phrases = (
-        "did not help",
-        "didn't help",
-        "did not work",
-        "didn't work",
-        "not working",
-        "still not working",
-        "not resolved",
-        "already tried",
-        "reinstall",
-        "reinstalling",
-        "cleared cache",
-        "still broken",
-        "same problem",
-        "same issue",
-    )
-
-    if any(p in lower for p in email_phrases):
-        customer.preferred_channel = "Email"
+def _sync_customer_signals(db: Session, customer: Customer, text: str):
+    signals = extract_customer_signals(text, current_channel=customer.preferred_channel or "")
+    if signals.new_preferred_channel:
+        customer.preferred_channel = signals.new_preferred_channel
         db.commit()
-        return "preference"
-    if any(p in lower for p in phone_phrases):
-        customer.preferred_channel = "Phone"
-        db.commit()
-        return "preference"
-    if any(p in lower for p in chat_phrases):
-        customer.preferred_channel = "Chat"
-        db.commit()
-        return "preference"
-    if any(p in lower for p in failed_phrases):
-        return "failed_resolution"
-    if any(k in lower for k in ("order", "delay", "issue", "broken", "error", "bug", "refund", "late")):
-        return "complaint"
-    return "interaction"
+    return signals
 
 
 def _create_or_update_escalation_ticket(
@@ -139,10 +96,9 @@ def _create_or_update_escalation_ticket(
 
 
 @router.post("/public", response_model=PublicChatResponse)
+@limiter.limit("20/minute")
 async def public_guest_chat(request: Request, payload: PublicChatRequest):
     """Anonymous customer-facing support chat. Strictly stateless — no private data or memory exposure."""
-    limiter = getattr(request.app.state, "limiter", None)
-    _ = limiter  # Global SlowAPI middleware enforces rate limits
     history = [{"sender": m.sender, "content": m.content} for m in payload.history]
     llm_res = await llm_service.generate_public_support_reply(
         user_message=payload.message.strip(),
@@ -159,7 +115,7 @@ async def public_guest_chat(request: Request, payload: PublicChatRequest):
     return PublicChatResponse(
         reply=reply,
         llm_status=llm_res.status,
-        llm_error=llm_res.error,
+        llm_error=None,  # Never expose raw provider errors to anonymous visitors
         model_used=llm_res.model or "not_configured",
         response_time_ms=llm_res.latency_ms,
         memory_mode="guest_stateless",
@@ -206,12 +162,28 @@ async def clear_conversation(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Delete a conversation thread. Only the owning customer or an admin may delete conversations."""
+    if current_user.role == "agent":
+        raise HTTPException(
+            status_code=403,
+            detail="Support agents cannot delete customer conversations. Contact an administrator.",
+        )
     conv = db.query(Conversation).filter(Conversation.conversation_uid == conversation_uid).first()
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     require_customer_scope(current_user, conv.customer_id)
+
+    target_customer_id = conv.customer_id
     db.delete(conv)
     db.commit()
+
+    logger.info(
+        "Conversation %s (customer=%s) deleted by user_id=%s role=%s",
+        conversation_uid,
+        target_customer_id,
+        current_user.id,
+        current_user.role,
+    )
     return {"deleted": True, "conversation_uid": conversation_uid}
 
 
@@ -400,8 +372,9 @@ async def send_chat_message(
     db.commit()
     db.refresh(customer_msg)
 
-    # Detect preferences/failed troubleshooting immediately so current turn also honors them
-    category = _detect_and_sync_preference(db, customer, clean_user_msg)
+    # Detect preferences/orders/failed troubleshooting immediately so current turn also honors them
+    signals = _sync_customer_signals(db, customer, clean_user_msg)
+    category = signals.category
 
     # 1. Recall relevant Hindsight memories (if use_memory=True)
     if payload.use_memory:
@@ -479,13 +452,24 @@ async def send_chat_message(
     retain_status = "skipped"
     retained_ok = False
     if payload.use_memory and auto_retain and llm_res.success:
+        tags = ["support_chat", category, conv.conversation_uid]
+        if signals.preference_changed:
+            tags.append("preference_change")
+        for oid in signals.order_ids:
+            tags.append(oid.lower())
+        retain_note = clean_user_msg
+        if signals.preference_changed and signals.previous_preferred_channel:
+            retain_note = (
+                f"{clean_user_msg} (Updated preferred communication channel from "
+                f"{signals.previous_preferred_channel} to {signals.new_preferred_channel}.)"
+            )
         retain_res = await retain_interaction_memory(
             db=db,
             customer=customer,
-            customer_message=clean_user_msg,
+            customer_message=retain_note,
             ai_reply=ai_content,
             category=category,
-            tags=["support_chat", category, conv.conversation_uid],
+            tags=tags,
         )
         retain_status = retain_res.status
         retained_ok = retain_res.success
@@ -520,6 +504,17 @@ async def send_chat_message(
 
     smart_ctx = await get_smart_customer_context(db, customer, include_reflection=False)
 
+    safe_hindsight_error = (
+        None
+        if current_user.role == "customer" and recall_res.error
+        else recall_res.error
+    )
+    safe_llm_error = (
+        "AI service is temporarily unavailable."
+        if current_user.role == "customer" and llm_res.error
+        else llm_res.error
+    )
+
     return ChatResponse(
         conversation_uid=conv.conversation_uid,
         customer_id=customer.customer_id,
@@ -527,9 +522,9 @@ async def send_chat_message(
         ai_message=MessageOut.model_validate(ai_msg),
         hindsight_recall_status=recall_res.status,
         hindsight_retain_status=retain_status,
-        hindsight_error=recall_res.error,
+        hindsight_error=safe_hindsight_error,
         llm_status=llm_res.status,
-        llm_error=llm_res.error,
+        llm_error=safe_llm_error,
         retrieved_memories=recall_res.raw_items,
         smart_context_summary=smart_ctx.get("hindsight_reflection"),
         escalated_to_human=escalated,

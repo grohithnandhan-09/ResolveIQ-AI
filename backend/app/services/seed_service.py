@@ -4,6 +4,7 @@ All seeded records are tagged `is_demo_seeded=True` so the dashboard and insight
 pages clearly distinguish seeded demo metrics from live production interactions.
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
@@ -13,7 +14,6 @@ from app.models.entities import (
     Conversation,
     Customer,
     Feedback,
-    MemoryActivityLog,
     Message,
     SystemSetting,
     Ticket,
@@ -21,35 +21,82 @@ from app.models.entities import (
 )
 from app.services.hindsight_service import hindsight_service
 
+logger = logging.getLogger("resolveiq.seed")
+
+_DEV_FALLBACK_ADMIN = "Admin@123"
+_DEV_FALLBACK_AGENT = "Agent@123"
+_DEV_FALLBACK_CUSTOMER = "Customer@123"
+
 
 def seed_database(db: Session) -> None:
-    """Populate initial demo users, customers (including CUST1001), tickets, and timelines."""
+    """Populate initial demo users, customers (including CUST1001), tickets, and timelines.
+
+    In production (`APP_ENV=production`), user/demo seeding is skipped unless
+    `ALLOW_DEMO_SEED=true` AND strong non-default `SEED_*_PASSWORD` env vars are set.
+    System settings defaults are always ensured non-destructively.
+    """
+    settings = get_settings()
+
+    # Always ensure non-secret system settings exist (idempotent)
+    defaults = {
+        "groq_model": settings.GROQ_MODEL or "openai/gpt-oss-120b",
+        "temperature": "0.4",
+        "memory_budget": "mid",
+        "auto_retain_enabled": "true",
+        "system_persona": "You are ResolveIQ AI, an intelligent, empathetic, enterprise customer support agent.",
+    }
+    created_setting = False
+    for k, v in defaults.items():
+        if not db.query(SystemSetting).filter(SystemSetting.key == k).first():
+            db.add(SystemSetting(key=k, value=v))
+            created_setting = True
+    if created_setting:
+        db.commit()
+
     if db.query(User).count() > 0:
         return
 
+    if settings.is_production and not settings.ALLOW_DEMO_SEED:
+        logger.info(
+            "Skipping demo user seeding in production (ALLOW_DEMO_SEED is false). "
+            "Set ALLOW_DEMO_SEED=true and strong SEED_*_PASSWORD vars to seed an empty production DB."
+        )
+        return
+
+    if settings.is_production:
+        admin_pw = settings.SEED_ADMIN_PASSWORD
+        agent_pw = settings.SEED_AGENT_PASSWORD
+        customer_pw = settings.SEED_CUSTOMER_PASSWORD
+        if not (admin_pw and agent_pw and customer_pw):
+            logger.warning("Skipping production seed: SEED_*_PASSWORD variables are missing.")
+            return
+    else:
+        admin_pw = settings.SEED_ADMIN_PASSWORD or _DEV_FALLBACK_ADMIN
+        agent_pw = settings.SEED_AGENT_PASSWORD or _DEV_FALLBACK_AGENT
+        customer_pw = settings.SEED_CUSTOMER_PASSWORD or _DEV_FALLBACK_CUSTOMER
+
     now = datetime.now(timezone.utc)
-    settings = get_settings()
 
     # 1. Demo Users (Admin, Support Agent, Customer)
     users = [
         User(
             full_name="Priya Nair",
             email="admin@resolveiq.ai",
-            hashed_password=hash_password(settings.SEED_ADMIN_PASSWORD),
+            hashed_password=hash_password(admin_pw),
             role="admin",
             is_active=True,
         ),
         User(
             full_name="Marcus Vance",
             email="agent@resolveiq.ai",
-            hashed_password=hash_password(settings.SEED_AGENT_PASSWORD),
+            hashed_password=hash_password(agent_pw),
             role="agent",
             is_active=True,
         ),
         User(
             full_name="Alex Johnson",
             email="alex@customer.demo",
-            hashed_password=hash_password(settings.SEED_CUSTOMER_PASSWORD),
+            hashed_password=hash_password(customer_pw),
             role="customer",
             customer_id="CUST1001",
             is_active=True,
@@ -291,16 +338,5 @@ def seed_database(db: Session) -> None:
             ),
         ]
     )
-
-    # 6. Default System Settings
-    defaults = {
-        "groq_model": "openai/gpt-oss-120b",
-        "temperature": "0.4",
-        "memory_budget": "mid",
-        "auto_retain_enabled": "true",
-        "system_persona": "You are ResolveIQ AI, an intelligent, empathetic, enterprise customer support agent.",
-    }
-    for k, v in defaults.items():
-        db.add(SystemSetting(key=k, value=v))
 
     db.commit()

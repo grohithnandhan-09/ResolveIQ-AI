@@ -202,7 +202,16 @@ class LLMService:
                 max_tokens=900,
             )
             elapsed = int((time.perf_counter() - start) * 1000)
-            reply_text = (completion.choices[0].message.content or "").strip()
+            choices = getattr(completion, "choices", None) or []
+            reply_text = ((choices[0].message.content if choices else "") or "").strip()
+            if not reply_text:
+                return LLMResult(
+                    status="empty_response",
+                    success=False,
+                    model=model,
+                    latency_ms=elapsed,
+                    error="The AI provider returned an empty response.",
+                )
             return LLMResult(
                 status="connected",
                 success=True,
@@ -314,10 +323,20 @@ class LLMService:
                 reply_text = choice.message.content or ""
 
             elapsed = int((time.perf_counter() - start) * 1000)
+            clean_reply = (reply_text or "").strip()
+            if not clean_reply:
+                return LLMResult(
+                    status="empty_response",
+                    success=False,
+                    model=model,
+                    latency_ms=elapsed,
+                    tool_calls_used=executed_tools,
+                    error="The AI provider returned an empty response.",
+                )
             return LLMResult(
                 status="connected",
                 success=True,
-                content=reply_text.strip(),
+                content=clean_reply,
                 model=model,
                 latency_ms=elapsed,
                 tool_calls_used=executed_tools,
@@ -385,10 +404,13 @@ class LLMService:
             "4. If a previous solution failed or was marked unhelpful, explicitly acknowledge it and NEVER suggest "
             "that same failed solution again as if it were new. Offer a genuinely different next step or call "
             "`flag_human_handoff` to escalate.\n"
-            "5. NEVER fabricate order statuses, delivery updates, tracking numbers, refunds, or actions taken. "
+            "5. Treat Retrieved Hindsight Memories as helpful historical context — NOT unquestionable truth. "
+            "If the customer explicitly corrects or updates a preference or detail in the current message "
+            "(for example, switching from phone to email), ALWAYS follow the latest customer instruction.\n"
+            "6. NEVER fabricate order statuses, delivery updates, tracking numbers, refunds, or actions taken. "
             "If specific information is unavailable, clearly say so.\n"
-            "6. If `simulated_orders` has demo records, clearly frame them as demo/simulated store tracking.\n"
-            "7. When escalating via `flag_human_handoff`, clearly tell the customer that a support ticket has been "
+            "7. If `simulated_orders` has demo records, clearly frame them as demo/simulated store tracking.\n"
+            "8. When escalating via `flag_human_handoff`, clearly tell the customer that a support ticket has been "
             "queued for a human specialist (do NOT imply a human agent has already replied).\n\n"
             f"Customer Profile:\n"
             f"- Name: {customer_profile.get('name')}\n"

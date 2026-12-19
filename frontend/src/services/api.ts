@@ -13,6 +13,14 @@ const API_BASE = normalizedApiUrl
     : `https://${normalizedApiUrl}`
   : '';
 
+const envTimeout = Number(import.meta.env.VITE_API_TIMEOUT_MS);
+export const DEFAULT_TIMEOUT_MS = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 35000;
+export const AI_TIMEOUT_MS = Math.max(DEFAULT_TIMEOUT_MS, 75000);
+
+export interface ApiRequestOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
 export function getToken(): string | null {
   return localStorage.getItem('resolveiq_token');
 }
@@ -27,9 +35,18 @@ export function setToken(token: string | null): void {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  isTimeout: boolean;
+  isNetworkError: boolean;
+  constructor(
+    message: string,
+    status: number,
+    options?: { isTimeout?: boolean; isNetworkError?: boolean }
+  ) {
     super(message);
+    this.name = 'ApiError';
     this.status = status;
+    this.isTimeout = Boolean(options?.isTimeout);
+    this.isNetworkError = Boolean(options?.isNetworkError);
   }
 }
 
@@ -40,32 +57,41 @@ export function onUnauthorized(handler: (() => void) | null): void {
 
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {}
+  options: ApiRequestOptions = {}
 ): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...fetchOptions } = options;
   const token = getToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> | undefined),
+    ...(fetchOptions.headers as Record<string, string> | undefined),
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 45000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
-      ...options,
+      ...fetchOptions,
       headers,
-      signal: options.signal || controller.signal,
+      signal: fetchOptions.signal || controller.signal,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new ApiError('Request timed out. Please try again.', 408);
+      throw new ApiError(
+        'The server is taking longer than expected to respond (it may be waking up from inactivity). Please try again.',
+        408,
+        { isTimeout: true }
+      );
     }
-    throw new ApiError('Unable to reach the server. Please check your connection.', 0);
+    throw new ApiError(
+      'Unable to reach the server. Please check your connection and try again.',
+      0,
+      { isNetworkError: true }
+    );
   } finally {
     clearTimeout(timeoutId);
   }
@@ -82,7 +108,15 @@ export async function apiRequest<T>(
     } catch {
       // ignore non-json error bodies
     }
-    if (res.status === 401 && token && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
+    if (res.status === 429) {
+      detail = 'Too many requests. Please wait a few seconds and try again.';
+    }
+    if (
+      res.status === 401 &&
+      token &&
+      !path.startsWith('/api/auth/login') &&
+      !path.startsWith('/api/auth/register')
+    ) {
       setToken(null);
       unauthorizedHandler?.();
     }
@@ -96,16 +130,20 @@ export async function apiRequest<T>(
 }
 
 export const api = {
-  get: <T>(path: string) => apiRequest<T>(path, { method: 'GET' }),
-  post: <T>(path: string, body?: unknown) =>
+  get: <T>(path: string, opts?: ApiRequestOptions) =>
+    apiRequest<T>(path, { ...opts, method: 'GET' }),
+  post: <T>(path: string, body?: unknown, opts?: ApiRequestOptions) =>
     apiRequest<T>(path, {
+      ...opts,
       method: 'POST',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }),
-  patch: <T>(path: string, body?: unknown) =>
+  patch: <T>(path: string, body?: unknown, opts?: ApiRequestOptions) =>
     apiRequest<T>(path, {
+      ...opts,
       method: 'PATCH',
       body: body !== undefined ? JSON.stringify(body) : undefined,
     }),
-  delete: <T>(path: string) => apiRequest<T>(path, { method: 'DELETE' }),
+  delete: <T>(path: string, opts?: ApiRequestOptions) =>
+    apiRequest<T>(path, { ...opts, method: 'DELETE' }),
 };

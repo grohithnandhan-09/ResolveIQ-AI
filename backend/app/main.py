@@ -4,12 +4,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from slowapi.util import get_remote_address
+from sqlalchemy import text
 
 from app.config import get_settings
+from app.core.limiter import limiter
 from app.core.logging_config import setup_logging
 from app.database import Base, SessionLocal, engine
 from app.models.entities import SystemSetting
@@ -19,7 +20,6 @@ from app.services.seed_service import seed_database
 
 settings = get_settings()
 logger = setup_logging(settings.DEBUG)
-limiter = Limiter(key_func=get_remote_address, default_limits=["180/minute"])
 
 
 @asynccontextmanager
@@ -83,11 +83,23 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.get("/api/health", tags=["Health"])
 async def health_check():
-    return {
-        "status": "ok",
+    db_status = "ok"
+    http_status = 200
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.error("Health check database ping failed: %s", exc)
+        db_status = "error"
+        http_status = 503
+
+    payload = {
+        "status": "ok" if db_status == "ok" else "degraded",
         "service": settings.APP_NAME,
         "version": "1.0.0",
+        "database": db_status,
     }
+    return JSONResponse(status_code=http_status, content=payload)
 
 
 app.include_router(auth.router)

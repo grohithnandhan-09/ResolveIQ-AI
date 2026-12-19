@@ -31,6 +31,8 @@ interface DashboardData {
     total_customers: number;
     live_customers: number;
     demo_seeded_customers: number;
+    total_conversations: number;
+    escalated_conversations: number;
     total_tickets: number;
     live_tickets: number;
     open_tickets: number;
@@ -65,7 +67,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  useEffect(() => {
+  const fetchDashboard = () => {
     setLoading(true);
     api
       .get<DashboardData>(`/api/analytics/dashboard?days=${days}`)
@@ -75,6 +77,11 @@ export default function DashboardPage() {
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load dashboard'))
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    fetchDashboard();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days]);
 
   if (loading) {
@@ -93,9 +100,14 @@ export default function DashboardPage() {
 
   if (error || !data) {
     return (
-      <div className="card-surface p-6 text-rose-500 flex items-center gap-3">
-        <AlertCircle className="w-5 h-5" />
-        <span>{error || 'Unable to load dashboard metrics.'}</span>
+      <div className="card-surface p-6 text-rose-500 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <AlertCircle className="w-5 h-5" />
+          <span>{error || 'Unable to load dashboard metrics.'}</span>
+        </div>
+        <button onClick={fetchDashboard} className="btn-secondary text-xs">
+          Retry
+        </button>
       </div>
     );
   }
@@ -112,7 +124,7 @@ export default function DashboardPage() {
     {
       label: 'Open / Resolved Tickets',
       value: `${kpis.open_tickets} / ${kpis.resolved_tickets}`,
-      sub: `${kpis.total_tickets} total (${kpis.live_tickets} created live)`,
+      sub: `${kpis.total_conversations} chats (${kpis.escalated_conversations} escalated)`,
       icon: Ticket,
       accent: 'text-violet-500 bg-violet-500/10',
     },

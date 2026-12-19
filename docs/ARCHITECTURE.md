@@ -17,5 +17,5 @@ ResolveIQ AI separates presentation, business orchestration, relational state, a
 ## How AI Improvement Works Without Claiming Model Retraining
 
 ResolveIQ AI does **not** retrain LLM weights. Instead, it achieves measurable improvement over time through Hindsight's persistent memory loop:
-- Customer feedback (`helpful`, `not_helpful`, `issue_resolved`, `issue_not_resolved`) is stored in SQLite and retained in Hindsight (`retain_feedback_memory`).
+- Customer feedback (`helpful`, `not_helpful`, `issue_resolved`, `issue_not_resolved`) is stored in the relational database (PostgreSQL in production, SQLite in local dev) and retained in Hindsight (`retain_feedback_memory`).
 - Subsequent `arecall` and `areflect` calls retrieve both prior complaints and solution outcomes, enabling Groq to avoid previously failed troubleshooting steps and personalize replies to stored preferences.

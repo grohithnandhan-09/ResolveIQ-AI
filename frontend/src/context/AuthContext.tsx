@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { api, getToken, onUnauthorized, setToken } from '../services/api';
+import { AI_TIMEOUT_MS, api, getToken, onUnauthorized, setToken } from '../services/api';
 import type { User } from '../types';
 
 interface AuthContextValue {
@@ -45,21 +45,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = async (email: string, password: string) => {
-    const res = await api.post<{ access_token: string; user: User }>('/api/auth/login', {
-      email,
-      password,
-    });
+    const res = await api.post<{ access_token: string; user: User }>(
+      '/api/auth/login',
+      { email, password },
+      { timeoutMs: AI_TIMEOUT_MS }
+    );
     setToken(res.access_token);
     setUser(res.user);
     return res.user;
   };
 
   const register = async (full_name: string, email: string, password: string) => {
-    const res = await api.post<{ access_token: string; user: User }>('/api/auth/register', {
-      full_name,
-      email,
-      password,
-    });
+    const res = await api.post<{ access_token: string; user: User }>(
+      '/api/auth/register',
+      { full_name, email, password },
+      { timeoutMs: AI_TIMEOUT_MS }
+    );
     setToken(res.access_token);
     setUser(res.user);
     return res.user;

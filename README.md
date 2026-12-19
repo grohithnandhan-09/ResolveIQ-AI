@@ -49,9 +49,9 @@ Customers frequently contact support teams about recurring issues and are forced
 ```mermaid
 flowchart LR
     UI["React + Vite Frontend"] -->|REST + JWT| API["FastAPI Backend"]
-    API -->|SQLAlchemy| DB[("SQLite / PostgreSQL")]
+    API -->|SQLAlchemy + Alembic| DB[("PostgreSQL (Prod) / SQLite (Dev)")]
     API -->|retain / recall / reflect / list| HS["Hindsight Cloud (Per-Customer Bank)"]
-    API -->|Context + Tools| GROQ["Groq LPU Inference (Llama 3.3 70B)"]
+    API -->|Context + Tools| GROQ["Groq LPU Inference (openai/gpt-oss-120b)"]
 ```
 
 ---
@@ -139,8 +139,20 @@ cd backend
 ### Frontend Type Check & Production Build
 ```bash
 cd frontend
+npm run typecheck
 npm run build
 ```
+
+## Database Migrations (Alembic)
+
+Production on Render uses **PostgreSQL** (`resolveiq-db` in `render.yaml`) and runs non-destructive migrations on startup:
+
+```bash
+cd backend
+alembic upgrade head
+```
+
+Local development defaults to SQLite (`sqlite:///./resolveiq.db`). Render free web services have ephemeral local filesystems, so **never rely on SQLite for persistent production data**.
 
 ---
 
